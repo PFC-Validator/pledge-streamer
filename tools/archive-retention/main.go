@@ -76,8 +76,8 @@ func maintain(ctx context.Context, db *store.Store, apply bool, lane store.Lane)
 	if err != nil {
 		return fmt.Errorf("inspect migrated archive: %w", err)
 	}
-	if version != 2 || !matches {
-		return errors.New("expected a migrated version 2 archive matching the configured lane and chain across all incarnations")
+	if version != store.SchemaVersion || !matches {
+		return fmt.Errorf("expected a migrated version %d archive matching the configured lane and chain across all incarnations", store.SchemaVersion)
 	}
 	if aggregators != receipts {
 		return errors.New("incomplete summary schema")

@@ -82,6 +82,8 @@ The reader retains at most 128 blocks and 128 MiB. Supply an archive-capable fal
 | 127.0.0.1:8080 | Explorer REST |
 | 127.0.0.1:8787 | Trusted archive REST, historical GraphQL at `/graphql`, replay and [summary receipts](docs/summary-api.md) |
 
+See the [historical GraphQL guide](docs/history-api.md) for store snapshots and changes, nested Cosmos messages, indexed contract events and the schema 3 upgrade procedure.
+
 ### Publish summaries
 
 Build the [count example](extensions/testdata/count/main.go) with the same Wasm flags as the live generator. Set `PLEDGE_AGGREGATORS` on the worker to a manifest file like the following. Replace the path, digest and first height with your own values.

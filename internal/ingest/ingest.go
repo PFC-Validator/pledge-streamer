@@ -11,6 +11,7 @@ import (
 
 	"github.com/PFC-Validator/pledge-streamer/comet"
 	"github.com/PFC-Validator/pledge-streamer/internal/store"
+	"github.com/PFC-Validator/pledge-streamer/internal/txwire"
 )
 
 type blockSource interface {
@@ -255,7 +256,7 @@ func ProjectBlock(block comet.Block) store.Block {
 		Transactions: make([]store.Transaction, len(block.Transactions)),
 	}
 	for i, tx := range block.Transactions {
-		memo, messages := decodeTx(tx.Raw)
+		memo, messages := txwire.DecodeTx(tx.Raw)
 		out.Transactions[i] = store.Transaction{
 			Raw: tx.Raw, Code: uint32(tx.Code), GasWanted: tx.GasWanted,
 			GasUsed: tx.GasUsed, Memo: memo, Messages: messages,

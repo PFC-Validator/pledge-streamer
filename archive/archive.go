@@ -28,6 +28,12 @@ type Archive struct {
 	id   int64
 }
 
+// IndexHistory builds message and event indexes for up to limit (1–100)
+// previously archived blocks. Call until it returns zero after upgrading.
+func (a *Archive) IndexHistory(ctx context.Context, limit int) (int, error) {
+	return a.db.IndexHistory(ctx, a.id, limit)
+}
+
 // Open applies pending migrations and verifies the immutable lane identity.
 func Open(ctx context.Context, dsn string, lane Lane) (*Archive, error) {
 	db, err := store.Open(ctx, dsn)

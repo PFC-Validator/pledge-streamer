@@ -10,7 +10,8 @@ import (
 	"github.com/jackc/pgx/v5"
 )
 
-var partitionTables = []string{"blocks", "transactions", "messages", "account_activity", "transfers"}
+var historyTables = []string{"contract_events", "message_paths", "state_baselines"}
+var partitionTables = append([]string{"blocks", "transactions", "messages", "account_activity", "transfers"}, historyTables...)
 
 func utcMonth(value time.Time) time.Time {
 	year, month, _ := value.UTC().Date()
@@ -92,18 +93,44 @@ func makeMissingPartitions(ctx context.Context, tx pgx.Tx, want map[time.Time]st
 	}
 	for _, month := range months {
 		for _, table := range partitionTables {
-			name := partitionName(table, month)
-			statement := fmt.Sprintf("CREATE TABLE %s PARTITION OF %s FOR VALUES FROM ('%s') TO ('%s')",
-				name, pgx.Identifier{table}.Sanitize(), month.Format(time.DateOnly), month.AddDate(0, 1, 0).Format(time.DateOnly))
-			if _, err := tx.Exec(ctx, statement); err != nil {
-				return fmt.Errorf("create partition %s: %w", name, err)
-			}
-			if err := addMonthForeignKey(ctx, tx, table, month); err != nil {
-				return fmt.Errorf("set foreign key for partition %s: %w", name, err)
+			if err := makePartition(ctx, tx, table, month); err != nil {
+				return err
 			}
 		}
 		if _, err := tx.Exec(ctx, `INSERT INTO archive_partition_months VALUES ($1)`, month); err != nil {
 			return err
+		}
+	}
+	return nil
+}
+
+func makePartition(ctx context.Context, tx pgx.Tx, table string, month time.Time) error {
+	name := partitionName(table, month)
+	statement := fmt.Sprintf("CREATE TABLE %s PARTITION OF %s FOR VALUES FROM ('%s') TO ('%s')",
+		name, pgx.Identifier{table}.Sanitize(), month.Format(time.DateOnly), month.AddDate(0, 1, 0).Format(time.DateOnly))
+	if _, err := tx.Exec(ctx, statement); err != nil {
+		return fmt.Errorf("create partition %s: %w", name, err)
+	}
+	if err := addMonthForeignKey(ctx, tx, table, month); err != nil {
+		return fmt.Errorf("set foreign key for partition %s: %w", name, err)
+	}
+	return nil
+}
+
+func addHistoryPartitions(ctx context.Context, tx pgx.Tx) error {
+	rows, err := tx.Query(ctx, "SELECT month FROM archive_partition_months ORDER BY month")
+	if err != nil {
+		return err
+	}
+	months, err := pgx.CollectRows(rows, pgx.RowTo[time.Time])
+	if err != nil {
+		return err
+	}
+	for _, month := range months {
+		for _, table := range historyTables {
+			if err := makePartition(ctx, tx, table, month); err != nil {
+				return err
+			}
 		}
 	}
 	return nil
@@ -115,9 +142,9 @@ func makeMissingPartitions(ctx context.Context, tx pgx.Tx, want map[time.Time]st
 func addMonthForeignKey(ctx context.Context, tx pgx.Tx, table string, month time.Time) error {
 	var parent, columns string
 	switch table {
-	case "transactions":
+	case "transactions", "contract_events", "state_baselines":
 		parent, columns = "blocks", "incarnation_id, block_month, height"
-	case "messages", "account_activity", "transfers":
+	case "messages", "account_activity", "transfers", "message_paths":
 		parent, columns = "transactions", "incarnation_id, block_month, height, tx_index"
 	default:
 		return nil
