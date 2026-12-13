@@ -75,6 +75,8 @@ DATABASE_URL="$READER_DSN" ./bin/archive-api serve --chain-id phoenix-1 \
 
 The reader retains at most 128 blocks and 128 MiB. Supply an archive-capable fallback for pruned heights. Use `--fill-from` and `--fill-to` for an inclusive backfill, or add `--fill-only` for a one-off job. See [oldest-first parallel backfill](docs/backfill.md) for per-RPC limits, range selection and recovery. To ingest directly from RPC, omit `PLEDGE_READER_URL` and pass `--standalone-rpc --fallback-rpc "$RPC"`. For the optional graph projection, prepare an AGE-enabled database with [graph/setup.sql](graph/setup.sql) and add `--age` in standalone mode.
 
+For read-only Phoenix access from an MCP client, see the [archive MCP guide](docs/archive-mcp.md).
+
 | Local address | Purpose |
 | --- | --- |
 | 127.0.0.1:8798 | Reader status, signals, `/v1/head` and `/v1/block/{height}` |
