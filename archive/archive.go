@@ -8,9 +8,10 @@ import (
 	"errors"
 	"math"
 
-	"github.com/PFC-Validator/pledge-streamer/internal/comet"
+	"github.com/PFC-Validator/pledge-streamer/comet"
 	"github.com/PFC-Validator/pledge-streamer/internal/ingest"
 	"github.com/PFC-Validator/pledge-streamer/internal/store"
+	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 )
 
@@ -44,6 +45,32 @@ func Open(ctx context.Context, dsn string, lane Lane) (*Archive, error) {
 	}
 	return &Archive{db: db, lane: lane, id: id}, nil
 }
+
+// Attach opens an existing lane without applying migrations, creating rows
+// or moving the cursor. Callers can check Lane before allowing writes.
+func Attach(ctx context.Context, dsn, slug, chain string, incarnation int) (*Archive, error) {
+	if slug == "" || chain == "" || incarnation < 1 {
+		return nil, ErrConflict
+	}
+	db, err := store.Open(ctx, dsn)
+	if err != nil {
+		return nil, err
+	}
+	a := &Archive{db: db, lane: Lane{Slug: slug, ChainID: chain, Incarnation: incarnation}}
+	err = db.Pool().QueryRow(ctx, `SELECT i.id,i.anchor_height,encode(i.anchor_hash,'hex')
+ FROM incarnations i CROSS JOIN lane_details d
+ WHERE d.singleton AND d.slug=$1 AND i.chain_id=$2 AND i.incarnation=$3`, slug, chain, incarnation).Scan(&a.id, &a.lane.AnchorHeight, &a.lane.AnchorHash)
+	if err != nil {
+		db.Close()
+		if errors.Is(err, pgx.ErrNoRows) {
+			return nil, ErrConflict
+		}
+		return nil, err
+	}
+	return a, nil
+}
+
+func (a *Archive) Lane() Lane { return a.lane }
 
 func (a *Archive) Close()                                        { a.db.Close() }
 func (a *Archive) Pool() *pgxpool.Pool                           { return a.db.Pool() }

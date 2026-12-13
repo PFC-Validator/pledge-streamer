@@ -7,14 +7,38 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"net/url"
 	"strings"
 	"time"
 
 	"github.com/PFC-Validator/pledge-streamer/archivefeed"
+	"github.com/PFC-Validator/pledge-streamer/comet"
 	"github.com/PFC-Validator/pledge-streamer/internal/archiveidentity"
-	"github.com/PFC-Validator/pledge-streamer/internal/comet"
 	"github.com/PFC-Validator/pledge-streamer/internal/store"
 )
+
+// A distribution may restrict an internal reader to exact HTTP origins
+// at link time. Entries are comma-separated slug=origin pairs. Loopback
+// remains available for local tests. Unconfigured builds use Origin.
+var readerServices string
+
+func readerOrigin(slug, raw string) (*url.URL, error) {
+	u, err := archivefeed.Origin(raw)
+	if readerServices == "" || (err == nil && u.Scheme == "http") {
+		return u, err
+	}
+	for _, entry := range strings.Split(readerServices, ",") {
+		lane, origin, ok := strings.Cut(entry, "=")
+		if !ok || lane != slug || origin != raw {
+			continue
+		}
+		v, e := url.Parse(origin)
+		if e == nil && v.Scheme == "http" && v.User == nil && v.Hostname() != "" && v.Port() != "" && origin == "http://"+v.Host {
+			return v, nil
+		}
+	}
+	return nil, errors.New("unexpected internal reader origin")
+}
 
 var errPruned = errors.New("block pruned, an anchor-verifiable archive RPC is required")
 
@@ -41,7 +65,7 @@ func newSource(lane store.Lane, raw string, standalone, age bool, endpoints []co
 		if age {
 			return nil, errors.New("--age requires --standalone-rpc, native readers advertise AGE in /v1/head")
 		}
-		u, err := archivefeed.Origin(raw)
+		u, err := readerOrigin(lane.Slug, raw)
 		if err != nil {
 			return nil, err
 		}

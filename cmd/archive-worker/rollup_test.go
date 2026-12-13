@@ -13,7 +13,7 @@ import (
 	"time"
 
 	"github.com/PFC-Validator/pledge-streamer/extensions"
-	"github.com/PFC-Validator/pledge-streamer/internal/comet"
+	"github.com/PFC-Validator/pledge-streamer/comet"
 	"github.com/PFC-Validator/pledge-streamer/internal/ingest"
 	"github.com/PFC-Validator/pledge-streamer/internal/store"
 	"github.com/PFC-Validator/pledge-streamer/rollup"

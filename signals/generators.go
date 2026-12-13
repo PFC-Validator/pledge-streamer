@@ -206,7 +206,7 @@ func (f *Feed) Supports(chain string) bool {
 	if f.plugins != nil {
 		return f.plugins.Chain == chain
 	}
-	return false
+	return f.detector != nil && chain == f.chain
 }
 func (s *generators) publish(chain string, v sample) {
 	if chain != s.Chain || v.height < 1 {

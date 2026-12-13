@@ -8,7 +8,7 @@ import (
 	"sync"
 	"time"
 
-	"github.com/PFC-Validator/pledge-streamer/internal/comet"
+	"github.com/PFC-Validator/pledge-streamer/comet"
 	"github.com/PFC-Validator/pledge-streamer/internal/store"
 )
 

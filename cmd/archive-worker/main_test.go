@@ -19,7 +19,7 @@ import (
 	"testing"
 
 	"github.com/PFC-Validator/pledge-streamer/archivefeed"
-	"github.com/PFC-Validator/pledge-streamer/internal/comet"
+	"github.com/PFC-Validator/pledge-streamer/comet"
 	"github.com/PFC-Validator/pledge-streamer/internal/store"
 	"github.com/jackc/pgx/v5"
 )
@@ -408,5 +408,19 @@ func TestStandaloneAGEOptIn(t *testing.T) {
 	}
 	if _, err := newSource(lane, "http://127.0.0.1:8798", false, true, nil); err == nil {
 		t.Fatal("native source accepted standalone override")
+	}
+}
+
+func TestInternalReaderPin(t *testing.T) {
+	old := readerServices
+	defer func() { readerServices = old }()
+	readerServices = "demo=http://source.test:9123,other=http://two.test:9123"
+	if _, err := readerOrigin("demo", "http://source.test:9123"); err != nil {
+		t.Fatal(err)
+	}
+	for _, origin := range []string{"http://two.test:9123", "http://source.test:9123/", "https://other.test", "http://source.test:9124"} {
+		if _, err := readerOrigin("demo", origin); err == nil {
+			t.Fatal(origin)
+		}
 	}
 }

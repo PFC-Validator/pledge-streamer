@@ -8,7 +8,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/PFC-Validator/pledge-streamer/internal/comet"
+	"github.com/PFC-Validator/pledge-streamer/comet"
 	"github.com/PFC-Validator/pledge-streamer/internal/ingest"
 	"github.com/PFC-Validator/pledge-streamer/internal/store"
 	"google.golang.org/protobuf/encoding/protowire"

@@ -47,3 +47,23 @@ func TestFeed(t *testing.T) {
 		t.Fatal("ring")
 	}
 }
+
+func TestNativeChainBinding(t *testing.T) {
+	calls := 0
+	feed := NewFeed("demo", func(int64, json.RawMessage) ([]byte, error) { calls++; return []byte(`[{"seen":true}]`), nil })
+	if !feed.Supports("demo") || feed.Supports("other") {
+		t.Fatal("unexpected chain")
+	}
+	for i, ch := range []string{"other", "demo"} {
+		h := int64(i + 1)
+		feed.Publish(ch, h, "hash", "local", time.Now(), nil)
+		raw, _ := feed.read(h)
+		var frame Frame
+		if json.Unmarshal(raw, &frame) != nil || (frame.Error == "") != (ch == "demo") {
+			t.Fatal(string(raw))
+		}
+	}
+	if calls != 1 {
+		t.Fatal(calls)
+	}
+}

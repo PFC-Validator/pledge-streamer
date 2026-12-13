@@ -12,7 +12,7 @@ import (
 	"fmt"
 	"net/http"
 	"regexp"
-	"strconv"
+
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -20,8 +20,8 @@ import (
 
 	"github.com/PFC-Validator/pledge-streamer/archive"
 	"github.com/PFC-Validator/pledge-streamer/archivefeed"
+	"github.com/PFC-Validator/pledge-streamer/comet"
 	"github.com/PFC-Validator/pledge-streamer/gqlapi"
-	"github.com/PFC-Validator/pledge-streamer/internal/comet"
 	"github.com/PFC-Validator/pledge-streamer/signals"
 )
 
@@ -44,7 +44,7 @@ type arrival struct {
 }
 type Reader struct {
 	cfg           Config
-	feed          signals.Feed
+	feed          *signals.Feed
 	mu            sync.RWMutex
 	head          archivefeed.Head
 	hash          string
@@ -68,8 +68,8 @@ func New(ctx context.Context, c Config) (*Reader, error) {
 	r := &Reader{cfg: c, done: make(chan struct{}), head: archivefeed.Head{Lane: l, LiveFrom: l.AnchorHeight}}
 	run, cancel := context.WithCancel(ctx)
 	r.cancel = cancel
-	id := signals.Identity{Lane: l.Slug, Chain: l.ChainID, Incarnation: l.Incarnation}
-	if err := r.feed.ConfigureHost(run, c.Manifest, id, c.Local, c.Admissions); err != nil {
+	r.feed, err = NewLiveFeed(run, c, nil)
+	if err != nil {
 		cancel()
 		return nil, err
 	}
@@ -160,15 +160,8 @@ func (r *Reader) install(b comet.Block, live bool, source string) error {
 	r.size += n
 	r.head.Base, r.head.Tip, r.hash, r.at = r.recent[0].height, b.Height, b.Hash, b.Time
 	r.mu.Unlock()
-	if live && r.feed.Configured() {
-		var raw [][]byte
-		if r.feed.Wants("transactions") {
-			raw = make([][]byte, len(b.Transactions))
-			for i, t := range b.Transactions {
-				raw[i] = t.Raw
-			}
-		}
-		r.feed.PublishBlock(r.cfg.Lane.ChainID, b.Height, b.Hash, source, now, b.Results, b.Header, raw)
+	if live {
+		PublishBlock(r.feed, r.cfg.Lane.ChainID, b, source, now)
 	}
 	return nil
 }
@@ -206,35 +199,7 @@ func (r *Reader) Handler() http.Handler {
 		r.mu.RUnlock()
 		reply(w, map[string]any{"lane": l.Slug, "chain_id": l.ChainID, "incarnation": l.Incarnation, "height": h.Tip, "block_hash": hash, "block_time": at, "base": h.Base, "mempool": r.cfg.Admissions, "local_queries": r.cfg.Local != nil})
 	})
-	m.HandleFunc("GET /v1/head", func(w http.ResponseWriter, _ *http.Request) {
-		h := r.Head()
-		if h.Tip == 0 {
-			w.WriteHeader(503)
-			return
-		}
-		reply(w, h)
-	})
-	m.HandleFunc("GET /v1/block/{height}", func(w http.ResponseWriter, q *http.Request) {
-		n, err := strconv.ParseInt(q.PathValue("height"), 10, 64)
-		if err != nil || n < 1 {
-			w.WriteHeader(400)
-			return
-		}
-		r.mu.RLock()
-		if n < r.head.Base {
-			r.mu.RUnlock()
-			w.WriteHeader(410)
-			return
-		}
-		if n > r.head.Tip {
-			r.mu.RUnlock()
-			w.WriteHeader(404)
-			return
-		}
-		pair := r.recent[n-r.head.Base].data
-		r.mu.RUnlock()
-		reply(w, pair)
-	})
+	RegisterSource(m, r.retained)
 	m.HandleFunc("GET /metrics", func(w http.ResponseWriter, _ *http.Request) {
 		w.Header().Set("Content-Type", "text/plain; version=0.0.4")
 		h := r.Head()
@@ -247,4 +212,19 @@ func reply(w http.ResponseWriter, v any) {
 	w.Header().Set("Content-Type", "application/json")
 	w.Header().Set("Cache-Control", "no-store")
 	_ = json.NewEncoder(w).Encode(v)
+}
+
+// PublishBlock dispatches a validated block and its ordered transactions
+// from a host that maintains its own recent block store.
+func PublishBlock(feed *signals.Feed, chain string, b comet.Block, source string, now time.Time) {
+	if feed != nil && feed.Supports(chain) {
+		var raw [][]byte
+		if feed.Wants("transactions") {
+			raw = make([][]byte, len(b.Transactions))
+			for i, t := range b.Transactions {
+				raw[i] = t.Raw
+			}
+		}
+		feed.PublishBlock(chain, b.Height, b.Hash, source, now, b.Results, b.Header, raw)
+	}
 }

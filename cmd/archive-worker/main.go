@@ -23,7 +23,7 @@ import (
 	"github.com/PFC-Validator/pledge-streamer/archivefeed"
 	"github.com/PFC-Validator/pledge-streamer/graph"
 	"github.com/PFC-Validator/pledge-streamer/internal/archiveidentity"
-	"github.com/PFC-Validator/pledge-streamer/internal/comet"
+	"github.com/PFC-Validator/pledge-streamer/comet"
 	"github.com/PFC-Validator/pledge-streamer/internal/ingest"
 	"github.com/PFC-Validator/pledge-streamer/internal/store"
 	"golang.org/x/sync/errgroup"
