@@ -40,6 +40,7 @@ jobs:
           PLEDGE_COUNT_WASM: ${{ runner.temp }}/count.wasm
         run: |
           go vet ./...
+          go test -count=1 ./signals
           go test -race -count=1 -p 2 ./...
       - name: Check embedded CometBFT adapter
         working-directory: adapters/comet38
