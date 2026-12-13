@@ -82,7 +82,11 @@ func readerAPI(ctx context.Context, db *pgxpool.Pool, lane store.Lane) (http.Han
 	if err != nil {
 		return nil, errors.New("expected a readable archive matching the pinned lane, incarnation, chain ID, anchor and live cursor")
 	}
-	schema, err := gqlapi.Historical(db, status.id)
+	var snapshot string
+	if lane.ChainID == "phoenix-1" && lane.Slug == "phoenix-1" {
+		snapshot = os.Getenv("PLEDGE_TLA_SNAPSHOT")
+	}
+	schema, err := gqlapi.HistoricalWithSnapshots(db, status.id, snapshot)
 	if err != nil {
 		return nil, err
 	}

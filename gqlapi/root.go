@@ -6,6 +6,8 @@ import (
 	"errors"
 	"sync"
 
+	"github.com/PFC-Validator/pledge-streamer/internal/tla"
+
 	graphql "github.com/graph-gophers/graphql-go"
 	"github.com/jackc/pgx/v5/pgxpool"
 )
@@ -13,6 +15,7 @@ import (
 const querySDL = `
 type Query {
 ` + archiveFields + reportFields + governanceFields + historyFields + `
+ tlaLiquidity: TLALiquidity
  block(height: Int): Block
  blocks(limit: Int, before: Int): [Block!]!
  transaction(hash: String!): Transaction
@@ -32,6 +35,7 @@ type Subscription {
 }
 `
 const objectSDL = `
+type TLALiquidity { thenNow: String!, current: String, earning: String, source: String!, asOf: String!, builtAt: String!, coverage: String!, digest: String!, gaps: [String!]!, estimates: String }
 type Block { height: Int!, hash: String!, time: String!, proposer: String!, txCount: Int!, header: String, lastCommit: String, blockResults: String, txs: [String!] }
 type Transaction { height: Int!, index: Int!, hash: String!, code: String!, gasWanted: String!, gasUsed: String!, blockTime: String, memo: String, rawTx: String, result: String, messages: [Message!], roles: [String!], cursor: String }
 type Message { index: Int!, typeUrl: String!, sender: String, contractAddress: String, body: String }
@@ -46,7 +50,12 @@ const Schema = "schema { query: Query subscription: Subscription }\n" + querySDL
 // The standalone archive service has no commit observer or mempool. Its
 // introspection schema omits subscriptions rather than leaving them idle.
 func Historical(db *pgxpool.Pool, id int64) (*graphql.Schema, error) {
-	root := &Root{db: db, id: id}
+	return HistoricalWithSnapshots(db, id, "")
+}
+
+// HistoricalWithSnapshots enables an optional local Phoenix snapshot file.
+func HistoricalWithSnapshots(db *pgxpool.Pool, id int64, path string) (*graphql.Schema, error) {
+	root := &Root{db: db, id: id, tla: &tla.Cache{Path: path}}
 	return graphql.ParseSchema("schema { query: Query }\n"+querySDL+objectSDL, root, limits()...)
 }
 
@@ -133,7 +142,10 @@ func (s *stream[T]) publish(x *T) {
 }
 func (s *stream[T]) active() bool { s.mu.Lock(); defer s.mu.Unlock(); return len(s.subs) > 0 }
 
+func (r *QueryResolver) TlaLiquidity() *tla.View { return r.tla.Load() }
+
 type Root struct {
+	tla      *tla.Cache
 	db       *pgxpool.Pool
 	id       int64
 	blocks   stream[Block]
