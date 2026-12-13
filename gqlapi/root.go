@@ -12,7 +12,7 @@ import (
 
 const querySDL = `
 type Query {
-` + archiveFields + reportFields + governanceFields + `
+` + archiveFields + reportFields + governanceFields + historyFields + `
  block(height: Int): Block
  blocks(limit: Int, before: Int): [Block!]!
  transaction(hash: String!): Transaction
@@ -21,7 +21,7 @@ type Query {
  accountActivity(address: String!, role: String, height: Int, limit: Int, before: String, success: Boolean, minHeight: Int, maxHeight: Int, from: String, until: String): TransactionPage!
  contractEvents(height: Int!, contract: String): [ContractEvent!]!
 }
-` + archiveTypes + reportTypes + governanceTypes + `
+` + archiveTypes + reportTypes + governanceTypes + historyTypes + `
 `
 const subscriptionSDL = `
 type Subscription {

@@ -10,6 +10,7 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"github.com/PFC-Validator/pledge-streamer/internal/txwire"
 	"google.golang.org/protobuf/encoding/protowire"
 )
 
@@ -336,13 +337,9 @@ func (x *archiveAction) decode(raw, events []byte) {
 		if weight == nil {
 			return
 		}
-		// LegacyDec protobuf encoding stores the integer scaled by 1e18.
-		if x.TypeURL == "/cosmos.gov.v1beta1.MsgVoteWeighted" {
-			if *weight == "" || len(*weight) > 19 || strings.Trim(*weight, "0123456789") != "" {
-				return
-			}
-			s := strings.Repeat("0", 19-len(*weight)) + *weight
-			*weight = s[:1] + "." + s[1:]
+		*weight = txwire.VoteWeight(x.TypeURL, *weight)
+		if *weight == "" {
+			return
 		}
 		x.Options = append(x.Options, weightedVote{int32(opt.num[1]), *weight})
 	}

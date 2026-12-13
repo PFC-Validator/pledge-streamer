@@ -1,4 +1,5 @@
-package ingest
+// Package txwire decodes Cosmos transactions without linking a chain SDK.
+package txwire
 
 import (
 	"encoding/json"
@@ -6,9 +7,12 @@ import (
 	"unicode/utf8"
 
 	"google.golang.org/protobuf/encoding/protowire"
-
-	"github.com/PFC-Validator/pledge-streamer/internal/store"
 )
+
+type Message struct {
+	TypeURL, Sender, ContractAddress string
+	Body                             json.RawMessage
+}
 
 type wireFields struct {
 	bytes map[protowire.Number][][]byte
@@ -62,7 +66,7 @@ func (f wireFields) str(n protowire.Number) string {
 
 // Unrecognized message types keep their type URL and the original TxRaw bytes
 // remain the source for a chain-specific decoder.
-func decodeTx(raw []byte) (string, []store.Message) {
+func DecodeTx(raw []byte) (string, []Message) {
 	envelope, ok := parseWire(raw)
 	if !ok {
 		return "", nil
@@ -71,7 +75,7 @@ func decodeTx(raw []byte) (string, []store.Message) {
 	if !ok {
 		return "", nil
 	}
-	messages := make([]store.Message, len(body.bytes[1]))
+	messages := make([]Message, len(body.bytes[1]))
 	for i, encoded := range body.bytes[1] {
 		anyMsg, ok := parseWire(encoded)
 		if !ok {
@@ -83,8 +87,8 @@ func decodeTx(raw []byte) (string, []store.Message) {
 	return body.str(2), messages
 }
 
-func decodeMessage(typeURL string, raw []byte) store.Message {
-	msg := store.Message{TypeURL: typeURL}
+func decodeMessage(typeURL string, raw []byte) Message {
+	msg := Message{TypeURL: typeURL}
 	fields, ok := parseWire(raw)
 	if !ok || typeURL == "" {
 		return msg

@@ -1,6 +1,7 @@
 package store
 
 import (
+	"bytes"
 	"context"
 	"strings"
 	"testing"
@@ -80,5 +81,46 @@ func TestMigrationRefusesMultipleLanes(t *testing.T) {
 	var count, version int
 	if err := s.pool.QueryRow(ctx, `SELECT count(*), (SELECT max(version) FROM archive_schema_migrations) FROM lanes`).Scan(&count, &version); err != nil || count != 3 || version != 1 {
 		t.Fatalf("failed migration changed legacy archive: count=%d version=%d err=%v", count, version, err)
+	}
+}
+
+// A version 2 worker could create the journal independently of migrations.
+func TestMigrateReaderJournal(t *testing.T) {
+	s, ctx := integrationStore(t)
+	seedLegacyArchive(t, s, ctx)
+	if _, err := s.pool.Exec(ctx, laneArchiveSchema); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.pool.Exec(ctx, `
+ INSERT INTO archive_schema_migrations VALUES (2);
+ CREATE TABLE readnode_changes(
+ incarnation_id bigint REFERENCES incarnations(id),height bigint NOT NULL,block_hash bytea NOT NULL,
+ profile text NOT NULL,changes jsonb NOT NULL,PRIMARY KEY(incarnation_id,height,profile));
+ UPDATE blocks SET block_results='{"app_hash":"BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB","txs_results":[{"code":0,"events":[{"type":"wasm","attributes":[{"key":"_contract_address","value":"hub"}]}]}]}';
+ INSERT INTO readnode_changes SELECT incarnation_id,height,block_hash,'bank','[{"store":"bank","key":"AQ==","value":"Ag==","extra":3}]' FROM blocks;`); err != nil {
+		t.Fatal(err)
+	}
+	for range 2 {
+		if err := s.Migrate(ctx); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if n, err := s.IndexHistory(ctx, 1, 10); err != nil || n != 1 {
+		t.Fatal(n, err)
+	}
+	var contract string
+	if err := s.pool.QueryRow(ctx, "SELECT contract FROM contract_events WHERE height=10").Scan(&contract); err != nil || contract != "hub" {
+		t.Fatal(contract, err)
+	}
+	capture := func(data string) error {
+		return s.WriteCapture(ctx, 1, 10, bytes.Repeat([]byte{0xaa}, 32), bytes.Repeat([]byte{0xbb}, 32), "bank", []byte(data))
+	}
+	if err := capture(`[{"store":"bank","key":"AQ==","value":"Ag==","extra":3}]`); err != nil {
+		t.Fatal(err)
+	}
+	for _, bad := range []string{"null", "[null]", `[{"store":"bank","key":"!"}]`, `[{"store":"bank","key":"AQ==","value":"Ag==","extra":4}]`} {
+		if err := capture(bad); err == nil {
+			t.Fatalf("accepted %s", bad)
+		}
 	}
 }

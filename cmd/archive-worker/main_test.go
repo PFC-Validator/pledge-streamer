@@ -205,9 +205,6 @@ func temporaryArchive(t *testing.T) *store.Store {
 	if err = db.Migrate(ctx); err != nil {
 		t.Fatal(err)
 	}
-	if _, err = db.Pool().Exec(ctx, captureSchema); err != nil {
-		t.Fatal(err)
-	}
 	return db
 }
 

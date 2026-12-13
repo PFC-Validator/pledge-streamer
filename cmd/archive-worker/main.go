@@ -4,8 +4,6 @@ package main
 
 import (
 	"context"
-	"encoding/base64"
-	"encoding/hex"
 	"errors"
 	"flag"
 	"fmt"
@@ -15,25 +13,20 @@ import (
 	"net/http"
 	"os"
 	"os/signal"
-	"strings"
 	"sync/atomic"
 	"syscall"
 	"time"
 
 	"github.com/PFC-Validator/pledge-streamer/archivefeed"
+	"github.com/PFC-Validator/pledge-streamer/comet"
 	"github.com/PFC-Validator/pledge-streamer/graph"
 	"github.com/PFC-Validator/pledge-streamer/internal/archiveidentity"
-	"github.com/PFC-Validator/pledge-streamer/comet"
 	"github.com/PFC-Validator/pledge-streamer/internal/ingest"
 	"github.com/PFC-Validator/pledge-streamer/internal/store"
 	"golang.org/x/sync/errgroup"
 )
 
 const monitor = "127.0.0.1:8799"
-
-const captureSchema = `CREATE TABLE IF NOT EXISTS readnode_changes(
- incarnation_id bigint REFERENCES incarnations(id),height bigint NOT NULL,block_hash bytea NOT NULL,
- profile text NOT NULL,changes jsonb NOT NULL,PRIMARY KEY(incarnation_id,height,profile))`
 
 func main() {
 	if err := run(); err != nil && !errors.Is(err, context.Canceled) {
@@ -112,10 +105,6 @@ func run() error {
 	if err != nil {
 		return err
 	}
-	if _, err = db.Pool().Exec(ctx, captureSchema); err != nil {
-		return err
-	}
-
 	w := &worker{src: src, db: db, id: id}
 	if *only {
 		head, err := src.head(ctx)
@@ -130,6 +119,21 @@ func run() error {
 	group, run := errgroup.WithContext(ctx)
 	group.Go(func() error { return w.serve(run) })
 	group.Go(func() error { return w.runRollups(run) })
+	group.Go(func() error {
+		for run.Err() == nil {
+			n, err := db.IndexHistory(run, id, 32)
+			if err != nil {
+				log.Printf("local history indexing paused: %v", err)
+				pause(run, 5*time.Second)
+				continue
+			}
+			if n == 0 {
+				return nil
+			}
+			pause(run, 50*time.Millisecond)
+		}
+		return run.Err()
+	})
 	group.Go(func() error {
 		var first archivefeed.Head
 		for run.Err() == nil {
@@ -277,16 +281,8 @@ func (w *worker) capture(ctx context.Context, head archivefeed.Head) (bool, erro
 	if b.Height > w.saved.Load() {
 		return false, nil
 	}
-	result, err := w.db.Pool().Exec(ctx, `INSERT INTO readnode_changes(incarnation_id,height,block_hash,profile,changes)
- SELECT incarnation_id,height,block_hash,$4,$5 FROM blocks WHERE incarnation_id=$1 AND height=$2 AND block_hash=$3
- AND block_results->>'app_hash' IN ($6,$7)
- ON CONFLICT(incarnation_id,height,profile) DO UPDATE SET block_hash=excluded.block_hash
- WHERE readnode_changes.block_hash=excluded.block_hash AND readnode_changes.changes=excluded.changes`, w.id, b.Height, b.Hash, b.Profile, b.Changes, base64.StdEncoding.EncodeToString(b.Root), strings.ToUpper(hex.EncodeToString(b.Root)))
-	if err != nil {
+	if err := w.db.WriteCapture(ctx, w.id, b.Height, b.Hash, b.Root, b.Profile, b.Changes); err != nil {
 		return false, err
-	}
-	if result.RowsAffected() != 1 {
-		return false, fmt.Errorf("unarchived or conflicting capture at %d", b.Height)
 	}
 	w.captures.Store(b.Height)
 	return true, nil
