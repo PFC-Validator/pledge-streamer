@@ -241,7 +241,7 @@ func (s *generators) publish(chain string, v sample) {
 func (s *generators) process(ctx context.Context, g *generator, v sample) {
 	start := time.Now()
 	x := Frame{Lane: s.Lane, Incarnation: s.Incarnation, Stream: g.Stream, Sequence: v.sequence, Tentative: v.sequence > 0, TxHash: v.txHash, IngressDropped: v.ingressDropped, Chain: s.Chain, Height: v.height, Hash: v.hash, Source: v.source, Received: v.at.UTC(), Generator: g.Name, Version: g.Version, CodeSHA: g.SHA, Dropped: g.dropped.Load()}
-	run, cancel := context.WithTimeout(ctx, 500*time.Millisecond)
+	run, cancel := context.WithTimeout(ctx, extensions.EvaluationTimeout+250*time.Millisecond)
 	defer cancel()
 	x.Items, x.InputSHA, x.Error = s.evaluate(run, g, v)
 	g.feed.store(x, start)
