@@ -59,7 +59,7 @@ func newSource(lane store.Lane, raw string, standalone, age bool, endpoints []co
 	if standalone {
 		s.standaloneAGE = age
 		if len(endpoints) == 0 || raw != "" {
-			return nil, errors.New("standalone RPC requires a pinned archive, --fallback-rpc and no reader URL")
+			return nil, errors.New("standalone RPC requires a pinned archive, an RPC endpoint and no reader URL")
 		}
 	} else {
 		if age {
@@ -164,11 +164,12 @@ func (s *source) Block(ctx context.Context, height int64) (comet.Block, error) {
 type fillSource struct {
 	native        *source
 	from, through int64
+	oldestFirst   bool
 }
 
 func (s *source) historical(from, to, through int64) (fillSource, error) {
 	if s.lane.Slug != "phoenix-1" || s.lane.ChainID != "phoenix-1" || s.origin == "" || s.rpc == nil || from < 1 || through < from || through > to || through >= s.lane.AnchorHeight {
-		return fillSource{}, errors.New("--historical-rpc-through requires Phoenix with --fallback-rpc and a cutoff within --fill-from..--fill-to strictly below the anchor")
+		return fillSource{}, errors.New("--historical-rpc-through requires Phoenix with an RPC endpoint and a cutoff within --fill-from..--fill-to strictly below the anchor")
 	}
 	return fillSource{native: s, from: from, through: through}, nil
 }
