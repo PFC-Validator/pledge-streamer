@@ -1,0 +1,50 @@
+name: Test
+on: [push, pull_request]
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    services:
+      postgres:
+        image: postgres:18
+        env:
+          POSTGRES_DB: streamer
+          POSTGRES_HOST_AUTH_METHOD: trust
+        ports:
+          - 5432/tcp
+        options: >-
+          --health-cmd "pg_isready -U postgres -d streamer"
+          --health-interval 5s --health-timeout 3s --health-retries 15
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@v6
+        with:
+          go-version-file: go.mod
+          cache-dependency-path: |
+            go.sum
+            adapters/comet38/go.sum
+      - name: Build reader, archive and sample reactors
+        run: |
+          go build ./cmd/... ./tools/...
+          for module in count signal; do
+            GOOS=wasip1 GOARCH=wasm CGO_ENABLED=0 go build -buildmode=c-shared -trimpath -ldflags="-s -w" -o "$RUNNER_TEMP/$module.wasm" ./extensions/testdata/$module
+          done
+      - name: Run unit and PostgreSQL integration tests
+        env:
+          PLEDGE_TEST_DATABASE_URL: postgres://postgres@127.0.0.1:${{ job.services.postgres.ports[5432] }}/streamer?sslmode=disable
+          PLEDGE_COUNT_WASM: ${{ runner.temp }}/count.wasm
+        run: |
+          go vet ./...
+          go test -race -count=1 -p 2 ./...
+      - name: Check embedded CometBFT adapter
+        working-directory: adapters/comet38
+        run: |
+          go vet ./...
+          go test ./...
+      - name: Check module metadata
+        run: git diff --exit-code -- go.mod go.sum adapters/comet38/go.mod adapters/comet38/go.sum

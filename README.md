@@ -1,0 +1,111 @@
+# Pledge Streamer
+
+Turn a CometBFT chain into live application feeds and a searchable PostgreSQL archive. Run the reader alone for low-latency observations, add an archive for historical queries, or use both. Your signal generators and aggregators can ship separately as Wasm files.
+
+```text
+CometBFT host or trusted RPC
+  │
+  └── reader ──┬── live Wasm generators ──► signals
+               │
+               └── recent blocks + results
+                    └── archive worker ──► PostgreSQL ──► REST and GraphQL
+                                             ├── optional Apache AGE graph
+                                             └── Wasm aggregators ──► summary receipts
+```
+
+A live generator can flag the first successful transaction in a block. An aggregator can count successful and failed transactions over ten committed blocks and publish a receipt that clients can resume from. The first path favors freshness and can drop work. The second persists progress and waits for gaps to be filled.
+
+## Start a reader
+
+Use the Go version in [go.mod](go.mod). Set `RPC` to a trusted CometBFT RPC origin, `HEIGHT` to a recent retained height and `HASH` to the corresponding 64-digit hexadecimal block ID. Verify the checkpoint independently. The example uses Terra Phoenix.
+
+```sh
+mkdir -p bin
+go build -o bin/ ./cmd/...
+./bin/streamer --chain-id phoenix-1 --rpc "$RPC" \
+  --anchor-height "$HEIGHT" --anchor-hash "$HASH"
+```
+
+Open [the local API directory](http://127.0.0.1:8798/) or inspect `/status.json`, `/health` and `/metrics`. The reader checks the chain, checkpoint, block linkage and result ordering. RPC mode trusts the provider for consensus and execution results. It replays from the checkpoint on restart. WebSocket notifications wake the reader and polling covers missed notifications.
+
+| Source | Committed blocks and transactions | Local state | Tentative mempool |
+| --- | --- | --- | --- |
+| Standalone `streamer` | Trusted RPC | Unavailable | Unavailable |
+| Embedded [CometBFT 0.38 adapter](adapters/comet38/reader.go) | Node block and result stores | Height-bound ABCI reads | Requires successful admission callback |
+
+Embed [reader](reader/reader.go) in the chain application for native access. Pass a configured `reader.Reader` and the running node's RPC environment to `comet38.Run`. Set `Config.Local` to `comet38.Local(env)` for operator-defined ABCI reads. For mempool feeds set `Config.Admissions` and wire `comet38.Admission(r)` into the host's successful CheckTx path. The event bus alone cannot supply these arrivals. Stop callbacks before closing the reader. The host owns P2P, consensus, application state and the SDK version.
+
+## Load a live generator
+
+Build the [example](extensions/testdata/signal/main.go) and create a manifest. These shell examples use `jq` and `shasum`.
+
+```sh
+GOOS=wasip1 GOARCH=wasm CGO_ENABLED=0 go build -buildmode=c-shared \
+  -trimpath -ldflags="-s -w" -o bin/demo.wasm ./extensions/testdata/signal
+jq -n --arg path "$PWD/bin/demo.wasm" \
+  --arg sum "$(shasum -a 256 bin/demo.wasm | cut -c1-64)" \
+  '{schema:1,lane:"phoenix-1",chain_id:"phoenix-1",incarnation:1,
+    primary:"demo",modules:[{name:"demo",version:1,stream:"block",
+    path:$path,sha256:$sum}]}' > bin/generators.json
+```
+
+Restart the reader with the same arguments plus `--generators bin/generators.json`. Check `/generators` and `/generators/demo/signals/latest`. The optional primary module also serves `/signals/latest`. An empty signals array is a valid result.
+
+Choose one stream per module. Each invocation receives a JSON envelope and returns `{"signals":[]}` with up to 128 signal objects.
+
+* `block` supplies the header and execution results for a fresh committed tip.
+* `transactions` adds the ordered transaction bytes, encoded as base64, in one batch per block.
+* `mempool` carries one tentative local admission. Use its sequence to distinguish arrivals at the same height. It cannot be the primary feed. Admission does not guarantee inclusion.
+
+Operators install up to eight modules via absolute file paths and SHA-256 digests at startup. The sandbox supplies no wallet, signing, direct networking or SQL access. Each module can declare [cached HTTPS feeds and PostgreSQL views](inputs/README.md) under `inputs`. Embedded hosts can supply fixed `local` queries. Unavailable required inputs produce an error frame. Keep the listeners on a trusted network. They have no built-in user authentication or remote code upload.
+
+## Archive and query
+
+The archive commands support the `phoenix-1`, `pledge-1`, `pledge-2` and `pledge-3` lanes. Use a dedicated PostgreSQL database and identical chain, lane, incarnation and checkpoint settings across processes. The worker applies migrations. Start it with a writer role, then use a separate reader role for the API.
+
+```sh
+DATABASE_URL="$WRITER_DSN" PLEDGE_READER_URL=http://127.0.0.1:8798 \
+  ./bin/archive-worker --chain-id phoenix-1 --anchor-height "$HEIGHT" \
+  --anchor-hash "$HASH" --fallback-rpc "$RPC"
+
+# In a second terminal after the worker initializes the archive
+DATABASE_URL="$READER_DSN" ./bin/archive-api serve --chain-id phoenix-1 \
+  --anchor-height "$HEIGHT" --anchor-hash "$HASH"
+```
+
+The reader retains at most 128 blocks and 128 MiB. Supply an archive-capable fallback for pruned heights. Use `--fill-from` and `--fill-to` for an inclusive backfill, or add `--fill-only` for a one-off job. To ingest directly from RPC, omit `PLEDGE_READER_URL` and pass `--standalone-rpc --fallback-rpc "$RPC"`. For the optional graph projection, prepare an AGE-enabled database with [graph/setup.sql](graph/setup.sql) and add `--age` in standalone mode.
+
+| Local address | Purpose |
+| --- | --- |
+| 127.0.0.1:8798 | Reader status, signals, `/v1/head` and `/v1/block/{height}` |
+| 127.0.0.1:8799 | Archive worker health and metrics |
+| 127.0.0.1:8080 | Explorer REST |
+| 127.0.0.1:8787 | Trusted archive REST, historical GraphQL at `/graphql`, replay and [summary receipts](docs/summary-api.md) |
+
+### Publish summaries
+
+Build the [count example](extensions/testdata/count/main.go) with the same Wasm flags as the live generator. Set `PLEDGE_AGGREGATORS` on the worker to a manifest file like the following. Replace the path, digest and first height with your own values.
+
+```json
+{
+  "schema": 1,
+  "modules": [{
+    "name": "count", "version": 1, "start_height": 100,
+    "path": "/opt/streamer/count.wasm", "sha256": "<64 lowercase hex digits>"
+  }]
+}
+```
+
+The worker commits the module state, cursor and any new receipt atomically. Read `/summaries?name=count&version=1` after ten contiguous heights. A receipt describes an off-chain calculation. Use the [consumer guide](docs/summary-api.md) for deduplication and recovery.
+
+## Test
+
+```sh
+go vet ./...
+go test -race ./...
+(cd adapters/comet38 && go vet ./... && go test ./...)
+```
+
+For integration tests set `PLEDGE_TEST_DATABASE_URL` to a disposable PostgreSQL 18 database and `PLEDGE_COUNT_WASM` to the compiled count example. Use a separate, disposable AGE database with the graph initialized for `PLEDGE_TEST_AGE_URL`.
+
+Licensed under [Apache-2.0](LICENSE).

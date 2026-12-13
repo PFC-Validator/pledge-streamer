@@ -1,0 +1,9 @@
+/bin/
+*.wasm
+*.test
+*.out
+.env
+.env.*
+.DS_Store
+/go.work
+/go.work.sum

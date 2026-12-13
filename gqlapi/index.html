@@ -1,0 +1,256 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="color-scheme" content="dark">
+<title>Pledge Streamer · Reader APIs</title>
+<style>
+:root{--navy:#0a1e2c;--panel:#112b3c;--line:#284657;--mint:#9beccf;--amber:#ffad56;--muted:#acc2d1;--text:#f2f7fc;--mono:ui-monospace,"SFMono-Regular",Consolas,monospace}
+*{box-sizing:border-box}
+body{margin:0;background:var(--navy);font:15px/1.48 system-ui,sans-serif;color:var(--text)}
+main,header,footer{width:min(1240px,93%);margin:auto}
+header,footer,.row,.brand,.controls{display:flex;align-items:center;gap:12px;flex-wrap:wrap}
+header,footer,.row{justify-content:space-between}
+header{padding:20px 0;border-bottom:1px solid var(--line)}
+.brand{font-weight:660;font-size:24px;letter-spacing:-.5px}
+.brand small{font-weight:450;font-size:15px;color:var(--muted);padding-left:16px;border-left:1px solid var(--line);margin-left:4px;letter-spacing:0}
+.tag,.verb{font:600 12px var(--mono);letter-spacing:.05em;color:var(--mint);text-transform:uppercase}
+h1,h2,p,ul,pre{margin:0}
+h1{font:normal clamp(40px,5vw,60px)/1.2 Georgia,serif;letter-spacing:-1px;margin:4px 0 8px}
+h2{font-size:18px;font-weight:600;letter-spacing:-.2px}
+.hero{padding:30px 0 27px}
+.hero .tag{overflow-wrap:anywhere}
+p,footer,#state{color:var(--muted);font-size:14px}
+a{color:var(--mint);text-decoration:none}
+a:hover{text-decoration:underline;text-underline-offset:4px}
+:focus-visible{outline:2px solid var(--amber);outline-offset:3px}
+.layout{display:grid;grid-template-columns:minmax(0,1.12fr) minmax(0,1fr);gap:22px;align-items:start}
+.layout.single{display:block;max-width:900px}
+section,aside{border-radius:13px;border:1px solid var(--line);background:var(--panel);padding:19px 22px;min-width:0}
+section{margin-bottom:14px;padding-bottom:6px}
+ul{padding:0;list-style:none;margin-top:13px}
+li{display:grid;grid-template-columns:52px minmax(0,1fr);gap:11px;align-items:start;padding:15px 0;border-top:1px solid var(--line)}
+.verb{text-align:center;background:#173d42;border:1px solid #265454;line-height:1.8;border-radius:6px}
+.verb.POST,.verb.WS{color:var(--amber);background:#373532;border-color:#605141}
+code{font:14px/1.6 var(--mono);overflow-wrap:anywhere}
+li p{font-size:13px;margin-top:4px}
+aside{position:sticky;top:15px;scroll-margin-top:15px}
+label{display:block;margin:15px 0 6px;font-weight:520;font-size:13px}
+button,select,textarea,pre{border:1px solid #35596e;background:var(--navy);color:var(--text);border-radius:7px;padding:10px 12px;max-width:100%}
+button,select{font:500 14px system-ui;cursor:pointer}
+select,textarea{display:block;width:100%}
+textarea,pre{font:13px/1.6 var(--mono);tab-size:2}
+textarea{resize:vertical;min-height:110px;color:var(--mint)}
+.controls{margin:12px 0 18px;gap:8px}
+#run{background:var(--mint);color:var(--navy);font-weight:650;border-color:var(--mint)}
+#stop{color:var(--amber)}
+button:hover:enabled{filter:brightness(1.12)}
+button:disabled{opacity:.5;cursor:default}
+#state{flex:1;min-width:90px;font-size:13px;overflow-wrap:anywhere}
+#state.error{color:var(--amber)}
+pre{white-space:pre-wrap;overflow-wrap:anywhere;height:clamp(140px,27vh,290px);overflow:auto;margin:7px 0 10px}
+#hint{font-size:13px}
+footer{padding:20px 0 25px;border-top:1px solid var(--line);margin-top:16px;font-size:13px}
+@media(max-width:850px){.layout{grid-template-columns:1fr;gap:16px}aside{position:static}.hero{padding:22px 0}.layout>div{display:contents}.layout>div>section{margin:0}.layout>div>section:first-child{order:-2}aside{order:-1}section,aside{padding:16px}}
+@media(max-width:490px){li{grid-template-columns:43px minmax(0,1fr);gap:9px}code{font-size:12px}.verb,.tag{font-size:11px}header{padding:14px 0}.brand{font-size:21px}.brand small{font-size:14px}.controls{gap:6px}button{padding:9px}}
+@media(max-height:730px){aside{position:static}}
+</style>
+</head>
+<body id="top">
+<header>
+ <div class="brand"><svg width="31" height="34" viewBox="0 0 34 36" aria-hidden="true"><path d="M4 32V4H19C34 4 34 23 19 23H11" fill="none" stroke="#9beccf" stroke-width="5" stroke-linecap="round" stroke-linejoin="round"/><path d="M20 21L33 34L21 30L16 35Z" fill="#ffad56"/></svg>Pledge Streamer <small>Reader APIs</small></div>
+ <span class="tag">Private · Read only</span>
+</header>
+<main>
+ <div class="hero">
+  <div class="tag">{{.Slug}} / Incarnation {{.Incarnation}}</div>
+  <h1>API directory</h1>
+  <p>Open a linked endpoint for a sample response. Replace ADDRESS, CONTRACT or values in braces with your own parameters.</p>
+ </div>
+ <div class="layout{{if not .GraphQL}} single{{end}}">
+  <div>
+  {{range .Sections}}
+   <section>
+    <h2>{{.Title}}</h2>
+    <ul>{{range .Routes}}
+     <li><span class="verb {{.Method}}">{{.Method}}</span>
+      <div>{{if .Href}}<a href="{{.Href}}"><code>{{.Path}}</code></a>{{else}}<code>{{.Path}}</code>{{end}}
+       <p>{{.Description}}</p></div>
+     </li>{{end}}
+    </ul>
+   </section>
+  {{end}}
+  </div>
+  {{if .GraphQL}}
+  <aside id="console">
+   <div class="row"><h2>GraphQL console</h2><span class="tag" id="transport">HTTP</span></div>
+   <label for="examples">Example</label>
+   <select id="examples">
+    <optgroup label="Archive queries">
+     <option value="latest">Latest block</option>
+     <option value="history">Recent blocks</option>
+     <option value="txs">Recent transactions</option>
+     <option value="coverage">Coverage and retention</option>
+     <option value="detail">Transaction messages and results</option>
+     <option value="account">Account and roles</option>
+     <option value="transfers">Transfer history</option>
+     <option value="totals">Monthly totals</option>
+     <option value="calls">Contract executions</option>
+     <option value="cohorts">Contract cohorts</option>
+     <option value="proposals">Proposal submissions</option>
+     <option value="votes">Votes and voting history</option>
+     <option value="summary">One-hour summary</option>
+     <option value="schema">Explore the schema</option>
+    </optgroup>
+    {{if .Live}}<optgroup label="Live subscriptions">
+     <option value="blocks">Blocks</option>
+     <option value="transactions">Transactions</option>
+     <option value="contractEvents">Contract events</option>
+     <option value="mempool">Mempool arrivals</option>
+    </optgroup>{{end}}
+   </select>
+   <label for="operation">Operation</label>
+   <textarea id="operation" spellcheck="false" rows="6" autocapitalize="off">query Latest {
+  block {
+    height hash time
+    proposer txCount
+  }
+}</textarea>
+   <div class="controls"><button id="run" type="button">Run query</button><button id="stop" type="button" disabled>Stop</button><span id="state" role="status">Ready</span></div>
+   <div class="row"><h2>Response</h2><span class="tag" id="counter"></span></div>
+   <pre id="result" tabindex="0" aria-label="GraphQL response">Run an operation to see its result here.</pre>
+   <p id="hint">Use one operation at a time. {{if .Live}}Subscriptions show the most recent message. Mempool arrivals are tentative.{{else}}This archive serves historical queries only.{{end}}</p>
+  </aside>
+  {{end}}
+ </div>
+</main>
+<footer><span>Pledge Streamer · Reader APIs</span><a href="#top">Back to top ↑</a></footer>
+{{if .GraphQL}}
+<script>
+'use strict';
+const el=id=>document.getElementById(id);
+const hourEnd=Math.floor(Date.now()/3600000)*3600000;
+const examples={
+ latest:el('operation').value,
+ history:'query History {\n  blocks(limit: 5) {\n    height time proposer txCount\n  }\n}',
+ txs:'query Recent {\n  transactions(limit: 5) {\n    height index hash code gasUsed\n  }\n}',
+ coverage:"query Coverage { archive { slug chainId incarnation anchorHeight liveNextHeight firstKeepMonth firstHeight lastHeight coverage { startHeight endHeight } gaps { startHeight endHeight } nextAfter } }",
+ detail:"query Details { transactionHistory(limit:3) { items { height hash blockTime memo gasUsed messages { typeUrl sender contractAddress body } result rawTx } next } }",
+ account:"query Activity { accountActivity(address:\"ADDRESS\",limit:10) { items { height hash blockTime roles code } next } }",
+ transfers:"query Transfers { transfers(address:\"ADDRESS\",limit:10) { items { height hash sender recipient amount denom } next } }",
+ totals:"query Totals { transferTotals(address:\"ADDRESS\",direction:\"in\",groupBy:\"month\") { items { group denom amount txCount } next } }",
+ calls:"query Calls { contractExecutions(contract:\"CONTRACT\",success:true,limit:10) { items { height txHash sender msg } next } }",
+ cohorts:"query Cohorts { contractCohorts(contract:\"CONTRACT\") { uniqueSenders cohorts { month senders } } }",
+ proposals:"query Proposals { proposals(limit:10) { items { height proposalId proposer title decoded } next } }",
+ votes:"query Votes { votes(limit:10) { items { height proposalId voter option options { option weight } success } next } }",
+ summary:"query Summary { archiveSummary(from:\""+new Date(hourEnd-3600000).toISOString()+"\",until:\""+new Date(hourEnd).toISOString()+"\") { status blocks transactions succeeded failed gasUsed } }",
+ schema:'query Schema {\n  __schema {\n    queryType { fields { name } }\n    subscriptionType { fields { name } }\n  }\n}',
+ {{if .Live}}blocks:'subscription Blocks {\n  blocks {\n    height hash time proposer txCount\n  }\n}',
+ transactions:'subscription Transactions {\n  transactions {\n    height index hash code gasUsed\n  }\n}',
+ contractEvents:'subscription Contracts {\n  contractEvents {\n    height txHash contract type\n    attributes { key value }\n  }\n}',
+ mempool:'subscription Pending {\n  mempool {\n    height hash sequence receivedAt\n    tentative dropped\n  }\n}'{{end}}
+};
+let active=null;
+function stream(){
+ return /^subscription\b/.test(el('operation').value.replace(/^(?:[\s,]+|#[^\n]*\n)*/,''));
+}
+function mode(){
+ el('transport').textContent=stream()?'WebSocket':'HTTP';
+ el('run').textContent=stream()?'Subscribe':'Run query';
+}
+function state(text,error=false){
+ el('state').textContent=text;
+ el('state').classList.toggle('error',error);
+}
+function show(value){
+ const text=JSON.stringify(value,null,2);
+ el('result').textContent=text.length>100000?text.slice(0,100000)+'\n… Preview truncated':text;
+ el('result').scrollTop=0;
+}
+function finish(text,error=false){
+ const op=active;
+ active=null;
+ if(op){
+  clearTimeout(op.timeout);
+  op.controller.abort();
+  if(op.socket){
+   if(op.subscribed&&op.socket.readyState===WebSocket.OPEN)op.socket.send(JSON.stringify({id:'1',type:'complete'}));
+   op.socket.close();
+  }
+ }
+ el('run').disabled=false;
+ el('stop').disabled=true;
+ el('operation').readOnly=false;
+ state(text,error);
+}
+{{if .Live}}function subscribe(op,query){
+ const url=new URL('/graphql',location.href);
+ url.protocol=location.protocol==='https:'?'wss:':'ws:';
+ const ws=op.socket=new WebSocket(url,'graphql-transport-ws');
+ ws.onopen=()=>{if(active===op)ws.send(JSON.stringify({type:'connection_init'}));};
+ ws.onclose=event=>{if(active===op)finish('Disconnected · '+event.code,true);};
+ ws.onerror=()=>{if(active===op)finish('Connection failed',true);};
+ ws.onmessage=event=>{
+  if(active!==op)return;
+  try{
+   const msg=JSON.parse(event.data);
+   switch(msg.type){
+    case 'connection_ack':
+     clearTimeout(op.timeout);
+     ws.send(JSON.stringify({id:'1',type:'subscribe',payload:{query}}));
+     op.subscribed=true;
+     state('Waiting for events');
+     break;
+    case 'ping':ws.send(JSON.stringify({type:'pong',payload:msg.payload}));break;
+    case 'next':
+     show(msg.payload);
+     el('counter').textContent='Received '+(++op.count);
+     state(msg.payload.errors?'Event with errors':'Streaming',!!msg.payload.errors);
+     break;
+    case 'error':show(msg.payload);finish('Subscription error',true);break;
+    case 'complete':op.subscribed=false;finish('Complete');break;
+   }
+  }catch{finish('Invalid response',true);}
+ };
+}
+{{end}}async function run(){
+ const query=el('operation').value.trim();
+ if(active||!query)return;
+ const op=active={controller:new AbortController(),count:0};
+ el('run').disabled=true;
+ el('stop').disabled=false;
+ el('operation').readOnly=true;
+ el('result').textContent='Waiting for a response…';
+ el('counter').textContent='';
+ state(stream()?'Connecting':'Requesting');
+ op.timeout=setTimeout(()=>{if(active===op)finish('Timed out',true);},15000);
+ try{
+  if(stream()){
+   {{if .Live}}subscribe(op,query);{{else}}finish("This service only supports archive queries.",true);{{end}}
+   return;
+  }
+  const response=await fetch('/graphql',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({query}),signal:op.controller.signal});
+  const value=await response.json();
+  if(active!==op)return;
+  show(value);
+  const failed=!response.ok||!!value.errors;
+  finish(failed?'Query error':'Complete',failed);
+ }catch{if(active===op)finish('Request failed',true);}
+}
+el('examples').addEventListener('change',()=>{
+ finish('Ready');
+ el('operation').value=examples[el('examples').value];
+ el('result').textContent='Run an operation to see its result here.';
+ el('counter').textContent='';
+ mode();
+});
+el('operation').addEventListener('input',mode);
+el('run').addEventListener('click',run);
+el('stop').addEventListener('click',()=>finish('Stopped'));
+window.addEventListener('pagehide',()=>finish('Stopped'));
+mode();
+</script>
+{{end}}
+</body>
+</html>
