@@ -4,6 +4,25 @@ permissions:
   contents: read
 
 jobs:
+  relay:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    defaults:
+      run:
+        working-directory: apps/ibc/relay
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@v6
+        with:
+          go-version-file: apps/ibc/relay/go.mod
+          cache-dependency-path: apps/ibc/relay/go.sum
+      - run: go vet ./...
+      - run: go test -race -count=1 -p 2 ./...
+      - run: CGO_ENABLED=0 go build -trimpath -o "$RUNNER_TEMP/streamer-relay" ./cmd/streamer-relay
+      - run: git diff --exit-code -- go.mod go.sum
+
   test:
     runs-on: ubuntu-latest
     timeout-minutes: 20

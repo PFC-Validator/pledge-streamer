@@ -1,0 +1,37 @@
+{
+  "chain_id": "injective-1",
+  "feed": "http://127.0.0.1:8791",
+  "local_rpc": "http://127.0.0.1:26657",
+  "mesh": {
+    "listen": ":8872",
+    "ca": "/etc/relay/ca.crt",
+    "cert": "/etc/relay/tls.crt",
+    "key": "/etc/relay/tls.key"
+  },
+  "peers": {
+    "phoenix-1": "https://relay-phoenix-1:8872",
+    "osmosis-1": "https://relay-osmosis-1:8872"
+  },
+  "routes": [
+    {
+      "a": {
+        "chain": "phoenix-1",
+        "channel": "channel-255"
+      },
+      "b": {
+        "chain": "injective-1",
+        "channel": "channel-151"
+      }
+    },
+    {
+      "a": {
+        "chain": "osmosis-1",
+        "channel": "channel-122"
+      },
+      "b": {
+        "chain": "injective-1",
+        "channel": "channel-8"
+      }
+    }
+  ]
+}
