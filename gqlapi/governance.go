@@ -180,7 +180,7 @@ func (r *QueryResolver) actions(ctx context.Context, a actionArgs, types []strin
 	}
 	ctx, cancel := context.WithTimeout(ctx, 3*time.Second)
 	defer cancel()
-	rows, err := r.db.Query(ctx, `
+	rows, err := readPage(ctx, r.db, `
  SELECT m.height,m.tx_index,m.message_index,upper(encode(t.tx_hash,'hex')),b.block_time,
         t.result_code::text,m.type_url,m.sender,coalesce(m.contract_address,''),m.body::text,
         CASE WHEN $3::text IS NULL THEN t.raw_tx END,

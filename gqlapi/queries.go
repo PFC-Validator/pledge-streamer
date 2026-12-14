@@ -73,7 +73,7 @@ func (r *QueryResolver) Block(ctx context.Context, args struct{ Height *int32 })
 	ctx, cancel := context.WithTimeout(ctx, 3*time.Second)
 	defer cancel()
 	query := blockSelect(ctx) + ` AND ($2::bigint IS NULL OR b.height=$2) ORDER BY b.height DESC LIMIT 1`
-	b, err := scanBlock(ctx, r.db.QueryRow(ctx, query, r.id, args.Height))
+	b, err := scanBlock(ctx, readOne(ctx, r.db, query, r.id, args.Height))
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil, nil
 	}
@@ -94,7 +94,7 @@ func (r *QueryResolver) Blocks(ctx context.Context, args struct{ Limit, Before *
 	ctx, cancel := context.WithTimeout(ctx, 3*time.Second)
 	defer cancel()
 	query := blockSelect(ctx) + ` AND ($2::bigint IS NULL OR b.height<$2) ORDER BY b.height DESC LIMIT $3`
-	rows, err := r.db.Query(ctx, query, r.id, args.Before, n)
+	rows, err := readPage(ctx, r.db, query, r.id, args.Before, n)
 	if err != nil {
 		return nil, errArchive
 	}
@@ -129,7 +129,7 @@ func (r *QueryResolver) ContractEvents(ctx context.Context, args struct {
 	defer cancel()
 	var raw []byte
 	var hashes []string
-	err := r.db.QueryRow(ctx, `
+	err := readOne(ctx, r.db, `
   SELECT b.block_results,
     ARRAY(SELECT upper(encode(t.tx_hash,'hex')) FROM transactions t
           WHERE (t.incarnation_id,t.block_month,t.height)=(b.incarnation_id,b.block_month,b.height)

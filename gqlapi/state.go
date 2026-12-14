@@ -113,7 +113,7 @@ func (r *QueryResolver) StateAt(ctx context.Context, a struct {
 	}
 	ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
 	defer cancel()
-	err := r.db.QueryRow(ctx, `WITH latest_change AS (
+	err := readOne(ctx, r.db, `WITH latest_change AS (
  SELECT x.height,c.change->>'value' AS value,COALESCE((c.change->>'delete')::boolean,false) AS deleted,false AS baseline
  `+captureJoin+writes+`
  WHERE x.incarnation_id=$1 AND x.profile=$2 AND x.height<=$3 AND x.changes @> $4::jsonb
@@ -179,11 +179,11 @@ func (r *QueryResolver) StateCoverage(ctx context.Context, a struct {
  SELECT profile,start,finish FROM ranges` + after + " ORDER BY finish DESC,profile DESC LIMIT " + f.bind(f.limit+1)
 	ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
 	defer cancel()
-	rows, err := r.db.Query(ctx, q, f.args...)
+	rows, err := readPage(ctx, r.db, q, f.args...)
 	if err != nil {
 		return out, errArchive
 	}
-	out.Items, err = pgx.CollectRows(rows, pgx.RowToStructByPos[stateRange])
+	out.Items, err = pgx.CollectRows(rows, scanBudgeted(ctx, pgx.RowToStructByPos[stateRange]))
 	if err != nil {
 		return out, errArchive
 	}

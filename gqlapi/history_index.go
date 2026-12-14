@@ -102,17 +102,11 @@ func historyQuery[T any](ctx context.Context, r *QueryResolver, f reportFilter, 
 		if err := tx.QueryRow(ctx, complete, coverageArgs...).Scan(&out.Complete); err != nil {
 			return err
 		}
-		rows, err := tx.Query(ctx, selectSQL+f.clause()+" ORDER BY "+order+" LIMIT "+f.bind(f.limit+1), f.args...)
+		rows, err := readPage(ctx, tx, selectSQL+f.clause()+" ORDER BY "+order+" LIMIT "+f.bind(f.limit+1), f.args...)
 		if err != nil {
 			return err
 		}
-		out.Items, err = pgx.CollectRows(rows, func(row pgx.CollectableRow) (T, error) {
-			if err := chargeRead(ctx, row); err != nil {
-				var zero T
-				return zero, err
-			}
-			return scan(row)
-		})
+		out.Items, err = pgx.CollectRows(rows, scanBudgeted(ctx, scan))
 		if err == nil && len(out.Items) > int(f.limit) {
 			out.Items = out.Items[:f.limit]
 			out.Next = cursor(out.Items[f.limit-1])

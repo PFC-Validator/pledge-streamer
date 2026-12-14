@@ -141,7 +141,12 @@ cohorts. The cohort lower date bound still applies after the first call.
 
 Each GraphQL operation has a budget of 16 top-level fields, 16 MiB of raw
 database rows and 16 MiB for projected output including field overhead.
-The final JSON data also has a 16 MiB limit. Request smaller pages when a
-query reaches a budget. The event decoder conservatively counts opening
+PostgreSQL measures the selected rows in page order, including binary record
+framing, against the remaining read allowance at statement start. It withholds
+values starting at the first over-budget row. The service also charges actual
+row bytes across concurrent resolvers, which can start with the same allowance.
+The final JSON data also has a 16 MiB limit. When a budget is exceeded the
+operation returns an error without partial results. Request smaller pages or
+fewer large fields. The event decoder conservatively counts opening
 braces and permits up to 32,768 per operation. See [graph maintenance](graph/README.md)
 before upgrading the optional AGE projector.

@@ -144,6 +144,24 @@ func TestPostgresGraphQLArchive(t *testing.T) {
 	if err := db.WriteBlocks(ctx, id, blocks); err != nil {
 		t.Fatal(err)
 	}
+	schema, err := Historical(db.Pool(), id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	const query = "{blocks(limit:2){height txs header blockResults}}"
+	full := schema.Exec(ctx, query, "", nil)
+	if len(full.Errors) != 0 || !strings.Contains(string(full.Data), `"height":2`) {
+		t.Fatal(full.Errors, string(full.Data))
+	}
+	limited, cancel := withBudget(ctx)
+	defer cancel()
+	budget(limited).read.Store(maxReadBytes - 32)
+	resp := checkedResponse(limited, schema.Exec(limited, query, "", nil))
+	if len(resp.Errors) != 1 || resp.Errors[0].Message != errBudget.Error() || len(resp.Data) != 0 {
+		t.Fatal(resp.Errors, string(resp.Data))
+	}
+	ctx, cancel = withBudget(ctx)
+	defer cancel()
 	r := &QueryResolver{&Root{db: db.Pool(), id: id}}
 	b, err := r.Block(ctx, struct{ Height *int32 }{})
 	if err != nil || b == nil || b.Height != 2 || b.TxCount != 2 || b.Proposer != strings.Repeat("C", 40) {

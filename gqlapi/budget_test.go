@@ -91,3 +91,49 @@ func TestQueryRowBudgetBeforeScan(t *testing.T) {
 		t.Fatal(err, rows.scanned, ctx.Err())
 	}
 }
+
+func TestPostgresPageBudgetBeforeTransfer(t *testing.T) {
+	db, _ := testDB(t)
+	ctx, cancel := withBudget(t.Context())
+	defer cancel()
+	// Leave enough room for one row. Each of the first two fits individually.
+	// The last row is tiny, but must stay suppressed once the page overflows.
+	budget(ctx).read.Store(maxReadBytes - 1500)
+	rows, err := readPage(ctx, db, `
+ SELECT i, repeat('x', CASE WHEN i=1 THEN 1 ELSE $1::int END)
+ FROM generate_series(1,3) i ORDER BY i DESC LIMIT $2`, 1000, 3)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer rows.Close()
+	if !rows.Next() {
+		t.Fatal("missing first row", rows.Err())
+	}
+	var i int
+	var value string
+	if err := rows.Scan(&i, &value); err != nil || i != 3 || len(value) != 1000 {
+		t.Fatal("unexpected projected row", i, len(value), err)
+	}
+	for range 2 {
+		if !rows.Next() {
+			t.Fatal("missing over-budget marker", rows.Err())
+		}
+		for _, raw := range rows.RawValues() {
+			if raw != nil {
+				t.Fatalf("over-budget column reached driver (%d bytes)", len(raw))
+			}
+		}
+	}
+	if rows.Next() || rows.Err() != nil {
+		t.Fatal("unexpected page end", rows.Err())
+	}
+
+	// Verify the single-row path with a compressible TOAST value.
+	if _, err := db.Exec(ctx, "CREATE TABLE budget_fixture AS SELECT repeat('x', 1048576) AS body"); err != nil {
+		t.Fatal(err)
+	}
+	err = readOne(ctx, db, "SELECT body FROM budget_fixture").Scan(queryRow{ctx, []any{&value}})
+	if err != errBudget || ctx.Err() == nil || len(value) != 1000 {
+		t.Fatalf("oversized value was scanned or not rejected: %v %v %d", err, ctx.Err(), len(value))
+	}
+}

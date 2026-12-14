@@ -216,7 +216,7 @@ func (r *QueryResolver) lookupTx(ctx context.Context, a TransactionArgs, hash []
 		" WHERE " + strings.Join(w.parts, " AND ") + " ORDER BY t.height DESC,t.tx_index DESC LIMIT " + w.bind(n+1)
 	ctx, cancel := context.WithTimeout(ctx, 4*time.Second)
 	defer cancel()
-	rows, err := r.db.Query(ctx, query, w.args...)
+	rows, err := readPage(ctx, r.db, query, w.args...)
 	if err != nil {
 		return nil, errArchive
 	}

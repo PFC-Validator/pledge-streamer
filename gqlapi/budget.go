@@ -3,6 +3,7 @@ package gqlapi
 import (
 	"context"
 	"errors"
+	"fmt"
 	"sync/atomic"
 
 	graphql "github.com/graph-gophers/graphql-go"
@@ -75,13 +76,64 @@ func checkedResponse(ctx context.Context, response *graphql.Response) *graphql.R
 	return response
 }
 
+type archiveReader interface {
+	Query(context.Context, string, ...any) (pgx.Rows, error)
+	QueryRow(context.Context, string, ...any) pgx.Row
+}
+
+// Measure the binary representation of each projected row after ORDER BY
+// and LIMIT. This includes record framing and expands compressed values.
+// Keep the original types, order and row count. A page row always has at
+// least one required value, so an all-NULL row unambiguously signals that
+// the page exceeded its allowance, even on the pagination lookahead row.
+// Concurrent resolvers can share the same initial allowance. chargeRead
+// still accounts for actual raw bytes atomically across all pages.
+func boundedSQL(ctx context.Context, sql string, args []any) (string, []any) {
+	b := budget(ctx)
+	if b == nil {
+		return sql, args
+	}
+	args = append(args[:len(args):len(args)], maxReadBytes-b.read.Load())
+	return fmt.Sprintf(`
+ SELECT emitted.* FROM (
+   SELECT page AS rec, row_number() OVER w AS ordinal,
+          sum(octet_length(pg_catalog.record_send(page))) OVER w AS bytes
+   FROM (%s) page
+   WINDOW w AS (ROWS UNBOUNDED PRECEDING)
+ ) measured
+ LEFT JOIN LATERAL (SELECT (measured.rec).*) emitted ON measured.bytes <= $%d::bigint
+ ORDER BY measured.ordinal`, sql, len(args)), args
+}
+
+func readPage(ctx context.Context, db archiveReader, sql string, args ...any) (pgx.Rows, error) {
+	sql, args = boundedSQL(ctx, sql, args)
+	return db.Query(ctx, sql, args...)
+}
+
+func readOne(ctx context.Context, db archiveReader, sql string, args ...any) pgx.Row {
+	sql, args = boundedSQL(ctx, sql, args)
+	return db.QueryRow(ctx, sql, args...)
+}
+
+func scanBudgeted[T any](ctx context.Context, scan pgx.RowToFunc[T]) pgx.RowToFunc[T] {
+	return func(row pgx.CollectableRow) (T, error) {
+		if err := chargeRead(ctx, row); err != nil {
+			var zero T
+			return zero, err
+		}
+		return scan(row)
+	}
+}
+
 func chargeRead(ctx context.Context, row pgx.CollectableRow) error {
 	if b := budget(ctx); b != nil {
 		var n int64
+		var present bool
 		for _, col := range row.RawValues() {
+			present = present || col != nil
 			n += int64(len(col))
 		}
-		if b.read.Add(n) > maxReadBytes {
+		if !present || b.read.Add(n) > maxReadBytes {
 			b.cancel(errBudget)
 			return errBudget
 		}
