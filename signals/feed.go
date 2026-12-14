@@ -8,6 +8,8 @@ import (
 	"strconv"
 	"sync"
 	"time"
+
+	"github.com/PFC-Validator/pledge-streamer/apps/ibc"
 )
 
 const (
@@ -53,6 +55,7 @@ func NewFeed(chain string, detector Detector) *Feed {
 }
 
 type Feed struct {
+	ibc      *ibc.Observer
 	chain    string
 	detector Detector
 	plugins  *generators
@@ -143,7 +146,19 @@ func (f *Feed) read(h int64) ([]byte, <-chan struct{}) {
 	return v.data, nil
 }
 
+// EnableIBC runs at initialization, before the first publish.
+func (f *Feed) EnableIBC(routes []ibc.Route) error {
+	observer, err := ibc.New(f.chain, routes)
+	if err != nil {
+		return err
+	}
+	f.ibc = observer
+	return nil
+}
+func (f *Feed) RegisterIBC(m *http.ServeMux) { f.ibc.Register(m) }
+
 func (f *Feed) Register(m *http.ServeMux) {
+	f.RegisterIBC(m)
 	if f.plugins != nil {
 		f.plugins.register(m)
 		return
