@@ -56,11 +56,11 @@ func Historical(db *pgxpool.Pool, id int64) (*graphql.Schema, error) {
 // HistoricalWithSnapshots enables an optional local Phoenix snapshot file.
 func HistoricalWithSnapshots(db *pgxpool.Pool, id int64, path string) (*graphql.Schema, error) {
 	root := &Root{db: db, id: id, tla: &tla.Cache{Path: path}}
-	return graphql.ParseSchema("schema { query: Query }\n"+querySDL+objectSDL, root, limits()...)
+	return graphql.ParseSchema("schema { query: Query }\n"+querySDL+objectSDL, &schemaRoot{root}, limits()...)
 }
 
 func limits() []graphql.SchemaOpt {
-	return []graphql.SchemaOpt{graphql.UseFieldResolvers(), graphql.MaxDepth(12), graphql.MaxSelections(512), graphql.MaxParallelism(4), graphql.MaxQueryLength(32768), graphql.OverlapValidationLimit(5000)}
+	return []graphql.SchemaOpt{graphql.UseFieldResolvers(), graphql.Tracer(budgetTracer{}), graphql.MaxDepth(12), graphql.MaxSelections(512), graphql.MaxParallelism(4), graphql.MaxQueryLength(32768), graphql.OverlapValidationLimit(5000)}
 }
 
 type Block struct {
@@ -161,7 +161,7 @@ func (r *Root) Subscription() *SubscriptionResolver { return &SubscriptionResolv
 
 func New(db *pgxpool.Pool, id int64) (*Root, *graphql.Schema, error) {
 	r := &Root{db: db, id: id}
-	schema, err := graphql.ParseSchema(Schema, r, limits()...)
+	schema, err := graphql.ParseSchema(Schema, &schemaRoot{r}, limits()...)
 	return r, schema, err
 }
 func (r *SubscriptionResolver) Blocks(ctx context.Context) (<-chan *Block, error) {

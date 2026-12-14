@@ -104,13 +104,17 @@ func TestPostgresGovernance(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	run := func(q string) actionPage {
+	type decodedPage struct {
+		Items []*archiveAction
+		Next  string
+	}
+	run := func(q string) decodedPage {
 		t.Helper()
 		resp := s.Exec(ctx, `{ page: `+q+` }`, "", nil)
 		if len(resp.Errors) > 0 {
 			t.Fatal(resp.Errors)
 		}
-		var out struct{ Page actionPage }
+		var out struct{ Page decodedPage }
 		if err := json.Unmarshal(resp.Data, &out); err != nil {
 			t.Fatal(err)
 		}

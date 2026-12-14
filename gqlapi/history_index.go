@@ -43,13 +43,17 @@ type historyPage[T any] struct {
 	Next     string
 }
 type historicalMessage struct {
-	Height, TxIndex, Ordinal           int32
-	TxHash, TypeURL                    string
-	Path                               []int32
-	Grantees                           []string
-	Sender, Contract, ProposalID, Body *string
-	Success                            bool
+	Height, TxIndex, Ordinal     int32
+	TxHash, TypeURL              string
+	Path                         []int32
+	Grantees                     []string
+	Sender, Contract, ProposalID *string
+	body                         *string
+	Success                      bool
 }
+
+func (m historicalMessage) Body(ctx context.Context) (*string, error) { return textField(ctx, m.body) }
+
 type eventMatch struct {
 	Key   string `json:"key"`
 	Value string `json:"value"`
@@ -98,11 +102,11 @@ func historyQuery[T any](ctx context.Context, r *QueryResolver, f reportFilter, 
 		if err := tx.QueryRow(ctx, complete, coverageArgs...).Scan(&out.Complete); err != nil {
 			return err
 		}
-		rows, err := tx.Query(ctx, selectSQL+f.clause()+" ORDER BY "+order+" LIMIT "+f.bind(f.limit+1), f.args...)
+		rows, err := readPage(ctx, tx, selectSQL+f.clause()+" ORDER BY "+order+" LIMIT "+f.bind(f.limit+1), f.args...)
 		if err != nil {
 			return err
 		}
-		out.Items, err = pgx.CollectRows(rows, scan)
+		out.Items, err = pgx.CollectRows(rows, scanBudgeted(ctx, scan))
 		if err == nil && len(out.Items) > int(f.limit) {
 			out.Items = out.Items[:f.limit]
 			out.Next = cursor(out.Items[f.limit-1])
@@ -126,8 +130,8 @@ func (r *QueryResolver) ContractEventHistory(ctx context.Context, a struct {
 	Type, Before         *string
 	Attributes           *[]eventMatch
 	Limit                *int32
-}) (historyPage[ContractEvent], error) {
-	var zero historyPage[ContractEvent]
+}) (historyPage[eventResult], error) {
+	var zero historyPage[eventResult]
 	f, err := historyFilter(r.id, a.MinHeight, a.MaxHeight, a.Limit)
 	if err != nil {
 		return zero, err
@@ -154,11 +158,11 @@ func (r *QueryResolver) ContractEventHistory(ctx context.Context, a struct {
 		attrs, _ := json.Marshal(*a.Attributes)
 		f.add("x.attributes @> " + f.bind(attrs) + "::jsonb")
 	}
-	return historyQuery(ctx, r, f, `SELECT x.height,coalesce(upper(encode(t.tx_hash,'hex')),''),x.tx_index,x.event_index,x.event_type,x.contract,x.attributes FROM contract_events x LEFT JOIN`+txJoin, "x.height DESC,x.tx_index DESC,x.event_index DESC", eventsComplete, f.args[:3], func(row pgx.CollectableRow) (ContractEvent, error) {
+	return historyQuery(ctx, r, f, `SELECT x.height,coalesce(upper(encode(t.tx_hash,'hex')),''),x.tx_index,x.event_index,x.event_type,x.contract,x.attributes FROM contract_events x LEFT JOIN`+txJoin, "x.height DESC,x.tx_index DESC,x.event_index DESC", eventsComplete, f.args[:3], func(row pgx.CollectableRow) (eventResult, error) {
 		var e ContractEvent
 		err := row.Scan(&e.Height, &e.TxHash, &e.TxIndex, &e.EventIndex, &e.Type, &e.Contract, &e.Attributes)
-		return e, err
-	}, func(e ContractEvent) string { return position(e.Height, e.TxIndex, e.EventIndex) })
+		return eventResult{e}, err
+	}, func(e eventResult) string { return position(e.Height, e.TxIndex, e.EventIndex) })
 }
 
 func (r *QueryResolver) MessageHistory(ctx context.Context, a struct {
@@ -200,7 +204,7 @@ func (r *QueryResolver) MessageHistory(ctx context.Context, a struct {
 	}
 	return historyQuery(ctx, r, f, `SELECT x.height,upper(encode(t.tx_hash,'hex')),x.tx_index,x.ordinal,x.path,x.grantees,x.type_url,x.sender,x.contract,x.proposal_id,x.body,t.result_code=0 FROM message_paths x JOIN`+txJoin, "x.height DESC,x.tx_index DESC,x.ordinal DESC", messagesComplete, f.args[:3], func(row pgx.CollectableRow) (historicalMessage, error) {
 		var x historicalMessage
-		err := row.Scan(&x.Height, &x.TxHash, &x.TxIndex, &x.Ordinal, &x.Path, &x.Grantees, &x.TypeURL, &x.Sender, &x.Contract, &x.ProposalID, &x.Body, &x.Success)
+		err := row.Scan(&x.Height, &x.TxHash, &x.TxIndex, &x.Ordinal, &x.Path, &x.Grantees, &x.TypeURL, &x.Sender, &x.Contract, &x.ProposalID, &x.body, &x.Success)
 		return x, err
 	}, func(m historicalMessage) string { return position(m.Height, m.TxIndex, m.Ordinal) })
 }

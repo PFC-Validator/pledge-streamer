@@ -137,6 +137,12 @@ func page[T any](a archiveAPI, w http.ResponseWriter, r *http.Request, f *filter
 		readError(w, r, err)
 		return
 	}
+	if len(list) > 0 {
+		if total, ok := any(list[0]).(totalRow); ok && total.Transfers < 0 {
+			reportOverflow(w)
+			return
+		}
+	}
 	next := ""
 	if len(list) > f.limit {
 		list = list[:f.limit]

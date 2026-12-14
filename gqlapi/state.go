@@ -15,15 +15,19 @@ import (
 type stateChange struct {
 	Height, Index         int32
 	BlockHash, Store, Key string
-	Value                 *string
+	value                 *string
 	Deleted               bool
 }
 type historicalState struct {
 	Height           int32
 	Status           string
-	BlockHash, Value *string
+	BlockHash, value *string
 	ObservedHeight   *int32
 }
+
+func (s stateChange) Value(ctx context.Context) (*string, error)     { return textField(ctx, s.value) }
+func (s historicalState) Value(ctx context.Context) (*string, error) { return textField(ctx, s.value) }
+
 type stateRange struct {
 	Profile                string
 	StartHeight, EndHeight int32
@@ -86,7 +90,7 @@ func (r *QueryResolver) StateChanges(ctx context.Context, a struct {
  CASE WHEN (c.change->>'delete')::boolean THEN NULL ELSE coalesce(c.change->>'value','') END,COALESCE((c.change->>'delete')::boolean,false)`+captureJoin+writes,
 		"x.height DESC,c.idx DESC", captureComplete, f.args[:4], func(row pgx.CollectableRow) (stateChange, error) {
 			var s stateChange
-			err := row.Scan(&s.Height, &s.BlockHash, &s.Index, &s.Store, &s.Key, &s.Value, &s.Deleted)
+			err := row.Scan(&s.Height, &s.BlockHash, &s.Index, &s.Store, &s.Key, &s.value, &s.Deleted)
 			return s, err
 		}, func(s stateChange) string { return position(s.Height, 0, s.Index) })
 }
@@ -109,7 +113,7 @@ func (r *QueryResolver) StateAt(ctx context.Context, a struct {
 	}
 	ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
 	defer cancel()
-	err := r.db.QueryRow(ctx, `WITH latest_change AS (
+	err := readOne(ctx, r.db, `WITH latest_change AS (
  SELECT x.height,c.change->>'value' AS value,COALESCE((c.change->>'delete')::boolean,false) AS deleted,false AS baseline
  `+captureJoin+writes+`
  WHERE x.incarnation_id=$1 AND x.profile=$2 AND x.height<=$3 AND x.changes @> $4::jsonb
@@ -134,7 +138,7 @@ func (r *QueryResolver) StateAt(ctx context.Context, a struct {
  WHEN l.deleted THEN 'DELETED'
  ELSE 'PRESENT' END AS status FROM target LEFT JOIN last_write l ON true)
  SELECT hash,height,status,CASE WHEN status='PRESENT' THEN coalesce(value,'') END FROM checked`,
-		r.id, a.Profile, a.Height, stateMatch(a.Store, &a.Key), a.Store, a.Key).Scan(&out.BlockHash, &out.ObservedHeight, &out.Status, &out.Value)
+		r.id, a.Profile, a.Height, stateMatch(a.Store, &a.Key), a.Store, a.Key).Scan(queryRow{ctx, []any{&out.BlockHash, &out.ObservedHeight, &out.Status, &out.value}})
 	if err != nil {
 		return historicalState{}, errArchive
 	}
@@ -175,11 +179,11 @@ func (r *QueryResolver) StateCoverage(ctx context.Context, a struct {
  SELECT profile,start,finish FROM ranges` + after + " ORDER BY finish DESC,profile DESC LIMIT " + f.bind(f.limit+1)
 	ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
 	defer cancel()
-	rows, err := r.db.Query(ctx, q, f.args...)
+	rows, err := readPage(ctx, r.db, q, f.args...)
 	if err != nil {
 		return out, errArchive
 	}
-	out.Items, err = pgx.CollectRows(rows, pgx.RowToStructByPos[stateRange])
+	out.Items, err = pgx.CollectRows(rows, scanBudgeted(ctx, pgx.RowToStructByPos[stateRange]))
 	if err != nil {
 		return out, errArchive
 	}

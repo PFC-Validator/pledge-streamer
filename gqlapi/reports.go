@@ -184,11 +184,11 @@ func reportRows[T any](ctx context.Context, r *QueryResolver, f *reportFilter, s
 	if f.limit > 0 {
 		sql += " LIMIT " + f.bind(f.limit+1)
 	}
-	rows, err := r.db.Query(ctx, sql, f.args...)
+	rows, err := readPage(ctx, r.db, sql, f.args...)
 	if err != nil {
 		return nil, errArchive
 	}
-	items, err := pgx.CollectRows(rows, scan)
+	items, err := pgx.CollectRows(rows, scanBudgeted(ctx, scan))
 	if err != nil {
 		return nil, errArchive
 	}

@@ -53,7 +53,7 @@ type ContractExecution { ` + actionFields + `
 `
 
 type actionPage struct {
-	Items []*archiveAction
+	Items []*actionResult
 	Next  string
 }
 
@@ -74,6 +74,27 @@ type archiveAction struct {
 	Options                                   []weightedVote
 	Contract                                  string
 	Msg                                       *string
+}
+
+type actionResult struct{ archiveAction }
+
+func (x actionResult) Body(ctx context.Context) (*string, error) {
+	return textField(ctx, x.archiveAction.Body)
+}
+func (x actionResult) Metadata(ctx context.Context) (*string, error) {
+	return textField(ctx, x.archiveAction.Metadata)
+}
+func (x actionResult) Summary(ctx context.Context) (*string, error) {
+	return textField(ctx, x.archiveAction.Summary)
+}
+func (x actionResult) Title(ctx context.Context) (*string, error) {
+	return textField(ctx, x.archiveAction.Title)
+}
+func (x actionResult) Msg(ctx context.Context) (*string, error) {
+	return textField(ctx, x.archiveAction.Msg)
+}
+func (x actionResult) MessageTypes(ctx context.Context) ([]string, error) {
+	return stringList(ctx, x.archiveAction.MessageTypes)
 }
 
 type actionArgs struct {
@@ -159,7 +180,7 @@ func (r *QueryResolver) actions(ctx context.Context, a actionArgs, types []strin
 	}
 	ctx, cancel := context.WithTimeout(ctx, 3*time.Second)
 	defer cancel()
-	rows, err := r.db.Query(ctx, `
+	rows, err := readPage(ctx, r.db, `
  SELECT m.height,m.tx_index,m.message_index,upper(encode(t.tx_hash,'hex')),b.block_time,
         t.result_code::text,m.type_url,m.sender,coalesce(m.contract_address,''),m.body::text,
         CASE WHEN $3::text IS NULL THEN t.raw_tx END,
@@ -180,9 +201,12 @@ func (r *QueryResolver) actions(ctx context.Context, a actionArgs, types []strin
 		return nil, errArchive
 	}
 	defer rows.Close()
-	page := &actionPage{Items: make([]*archiveAction, 0, limit)}
+	page := &actionPage{Items: make([]*actionResult, 0, limit)}
 	var last string
 	for scanned := 0; rows.Next(); scanned++ {
+		if err := chargeRead(ctx, rows); err != nil {
+			return nil, err
+		}
 		if len(page.Items) == int(limit) || scanned == scanLimit {
 			page.Next = last
 			break
@@ -204,7 +228,7 @@ func (r *QueryResolver) actions(ctx context.Context, a actionArgs, types []strin
 		if a.ProposalID != nil && (x.ProposalID == nil || *x.ProposalID != *a.ProposalID) {
 			continue
 		}
-		page.Items = append(page.Items, &x)
+		page.Items = append(page.Items, &actionResult{x})
 	}
 	if rows.Err() != nil {
 		return nil, errArchive

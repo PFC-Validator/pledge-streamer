@@ -125,3 +125,32 @@ Use `reader.NewLiveFeed` for a host that already validates blocks and maintains 
 For historical access use `reader.RegisterSource` with a snapshot callback backed by `comet38.ReadPair`. `archive.Attach` opens an existing lane without changing the schema or registering a new incarnation. Check its immutable anchor against the expected checkpoint before writing. Compile the archive commands from their full module paths in the downstream Go module so the same pinned version supplies the libraries and executables.
 
 A private build of the worker can restrict internal HTTP traffic with a linker setting such as `-ldflags="-X main.readerServices=demo=http://source.example:8798"`. Use a comma-separated list of exact lane and origin pairs. Restrict network access to the two processes. Unmodified builds accept HTTPS and numeric loopback.
+
+### Private listeners and bounded reads
+
+The reader, worker monitor and private archive listener check the requested host
+and port against the listener address. Use the bound address, or localhost on a
+loopback listener. A proxy must preserve the expected authority.
+
+Replay clients must follow the opaque `after` cursor. Transfer and contract
+entries may span multiple pages at the same height. A nonempty `next` field
+indicates more items at that height. Append these chunks in order and mark the
+height complete only when `next` is absent. Each digest covers the items in its
+chunk. A chunk contains at most 4,096 rows and a page has a 16 MiB items budget.
+
+Transfer totals and contract cohorts share one concurrent report slot per
+handler. More than 50,000 matching input rows returns HTTP 422 without partial
+totals. Use a smaller window for transfers or an offline report for large
+cohorts. The cohort lower date bound still applies after the first call.
+
+Each GraphQL operation has a budget of 16 top-level fields, 16 MiB of raw
+database rows and 16 MiB for projected output including field overhead.
+PostgreSQL measures the selected rows in page order, including binary record
+framing, against the remaining read allowance at statement start. It withholds
+values starting at the first over-budget row. The service also charges actual
+row bytes across concurrent resolvers, which can start with the same allowance.
+The final JSON data also has a 16 MiB limit. When a budget is exceeded the
+operation returns an error without partial results. Request smaller pages or
+fewer large fields. The event decoder conservatively counts opening
+braces and permits up to 32,768 per operation. See [graph maintenance](graph/README.md)
+before upgrading the optional AGE projector.

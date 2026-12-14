@@ -1,6 +1,7 @@
 package gqlapi
 
 import (
+	"bytes"
 	"context"
 	"encoding/base64"
 	"encoding/json"
@@ -47,11 +48,11 @@ func blockSelect(ctx context.Context) string {
 		` FROM blocks b WHERE b.incarnation_id=$1`
 }
 
-func scanBlock(row pgx.Row) (*Block, error) {
+func scanBlock(ctx context.Context, row pgx.Row) (*Block, error) {
 	var b Block
 	var ts time.Time
 	var txs [][]byte
-	if err := row.Scan(&b.Height, &b.Hash, &ts, &b.Proposer, &b.TxCount, &b.Header, &b.LastCommit, &b.BlockResults, &txs); err != nil {
+	if err := row.Scan(queryRow{ctx, []any{&b.Height, &b.Hash, &ts, &b.Proposer, &b.TxCount, &b.Header, &b.LastCommit, &b.BlockResults, &txs}}); err != nil {
 		return nil, err
 	}
 	if txs != nil {
@@ -72,7 +73,7 @@ func (r *QueryResolver) Block(ctx context.Context, args struct{ Height *int32 })
 	ctx, cancel := context.WithTimeout(ctx, 3*time.Second)
 	defer cancel()
 	query := blockSelect(ctx) + ` AND ($2::bigint IS NULL OR b.height=$2) ORDER BY b.height DESC LIMIT 1`
-	b, err := scanBlock(r.db.QueryRow(ctx, query, r.id, args.Height))
+	b, err := scanBlock(ctx, readOne(ctx, r.db, query, r.id, args.Height))
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil, nil
 	}
@@ -93,14 +94,14 @@ func (r *QueryResolver) Blocks(ctx context.Context, args struct{ Limit, Before *
 	ctx, cancel := context.WithTimeout(ctx, 3*time.Second)
 	defer cancel()
 	query := blockSelect(ctx) + ` AND ($2::bigint IS NULL OR b.height<$2) ORDER BY b.height DESC LIMIT $3`
-	rows, err := r.db.Query(ctx, query, r.id, args.Before, n)
+	rows, err := readPage(ctx, r.db, query, r.id, args.Before, n)
 	if err != nil {
 		return nil, errArchive
 	}
 	defer rows.Close()
 	blocks := make([]*Block, 0, n)
 	for rows.Next() {
-		b, err := scanBlock(rows)
+		b, err := scanBlock(ctx, rows)
 		if err != nil {
 			return nil, errArchive
 		}
@@ -128,17 +129,23 @@ func (r *QueryResolver) ContractEvents(ctx context.Context, args struct {
 	defer cancel()
 	var raw []byte
 	var hashes []string
-	err := r.db.QueryRow(ctx, `
+	err := readOne(ctx, r.db, `
   SELECT b.block_results,
     ARRAY(SELECT upper(encode(t.tx_hash,'hex')) FROM transactions t
           WHERE (t.incarnation_id,t.block_month,t.height)=(b.incarnation_id,b.block_month,b.height)
           ORDER BY t.tx_index)
-  FROM blocks b WHERE b.incarnation_id=$1 AND b.height=$2`, r.id, args.Height).Scan(&raw, &hashes)
+  FROM blocks b WHERE b.incarnation_id=$1 AND b.height=$2`, r.id, args.Height).Scan(queryRow{ctx, []any{&raw, &hashes}})
 	if errors.Is(err, pgx.ErrNoRows) {
 		return []*ContractEvent{}, nil
 	}
 	if err != nil {
 		return nil, errArchive
+	}
+	// Charge the projected object count before expanding event and attribute
+	// slices. Counting opening braces is conservative for JSON inside strings.
+	if b := budget(ctx); b != nil && b.eventObjects.Add(int64(bytes.Count(raw, []byte{'{'}))) > maxEventObjects {
+		b.cancel(errBudget)
+		return nil, errBudget
 	}
 	return archivedEvents(args.Height, args.Contract, raw, hashes)
 }

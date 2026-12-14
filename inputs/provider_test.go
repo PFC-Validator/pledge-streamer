@@ -106,3 +106,17 @@ func TestReadOnlyView(t *testing.T) {
 		t.Fatalf("unexpected data: %+v", v)
 	}
 }
+
+func TestMixedObservationTimes(t *testing.T) {
+	now := time.Now()
+	p := Provider{sources: []source{{name: "v", age: time.Minute}}, cache: map[string]observation{"v": {AsOf: now.Add(-time.Second), latest: now.Add(time.Second)}}}
+	if _, err := p.Snapshot(5, now); err == nil {
+		t.Fatal("admitted a row after trigger")
+	}
+	if _, err := p.Snapshot(5, now.Add(time.Second)); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := p.Snapshot(5, now.Add(time.Minute)); err == nil {
+		t.Fatal("oldest row expired")
+	}
+}

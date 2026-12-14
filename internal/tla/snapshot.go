@@ -75,6 +75,7 @@ func (b Bundle) Validate() (*View, error) {
 	var p period
 	if len(b.ThenNow)+len(b.Current)+len(b.Earning) > MaxSize || json.Unmarshal(b.ThenNow, &p) != nil ||
 		p.SchemaVersion != 1 || len(p.Series) == 0 || len(p.Pools) == 0 || p.BuiltAt.IsZero() || p.AsOf != p.Now.D ||
+		p.AsOf > time.Now().UTC().Add(5*time.Minute).Format(time.DateOnly) ||
 		p.Now.Price <= 0 || p.Series[len(p.Series)-1].D != p.AsOf {
 		return nil, invalid
 	}
