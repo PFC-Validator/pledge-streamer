@@ -47,7 +47,10 @@ Put the service behind HTTPS with per-client throttling. The Phoenix origin
 is `https://mcp.phoenix.pfc.zone`. Native clients can omit Origin. The adapter
 accepts up to 16 KiB per request, bounds the GraphQL body to 64 KiB before MCP
 encoding and allows one upstream call at a time with a 10 second deadline.
-The per-process budget is one upstream read per second with burst two.
+By default each process allows one upstream read per second with a burst of two.
+Set `-graphql-rps` and `-graphql-burst` to positive integers to change these limits.
+For example, `-graphql-rps=10 -graphql-burst=20` allows ten reads per second
+with a burst of twenty. Keep the rate below the shared gateway limit.
 Discovery and initialization do not spend this budget. Back off on busy errors.
 A partial GraphQL response, a different lane or an oversized result fails the call.
 

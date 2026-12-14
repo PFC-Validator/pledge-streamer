@@ -33,7 +33,10 @@ type archive struct {
 	active   chan struct{}
 }
 
-func newArchive(endpoint string) (*archive, error) {
+func newArchive(endpoint string, readsPerSecond, burst int) (*archive, error) {
+	if readsPerSecond < 1 || burst < 1 {
+		return nil, errors.New("graphql-rps and graphql-burst must be positive")
+	}
 	u, err := url.Parse(endpoint)
 	if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Hostname() == "" || u.User != nil || u.Path != "/graphql" || u.RawQuery != "" || u.Fragment != "" {
 		return nil, errors.New("expected a fixed HTTP(S) /graphql endpoint")
@@ -46,7 +49,8 @@ func newArchive(endpoint string) (*archive, error) {
 			CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
 		},
 		// Leave capacity on the shared GraphQL proxy for non-MCP callers.
-		budget: rate.NewLimiter(1, 2), active: make(chan struct{}, 1),
+		budget: rate.NewLimiter(rate.Limit(readsPerSecond), burst),
+		active: make(chan struct{}, 1),
 	}, nil
 }
 
@@ -137,8 +141,10 @@ func (a *archive) handler() http.Handler {
 func main() {
 	listen := flag.String("listen", "127.0.0.1:8090", "HTTP listen address")
 	upstream := flag.String("graphql-url", "https://graphql.phoenix.pfc.zone/graphql", "Phoenix GraphQL endpoint")
+	readsPerSecond := flag.Int("graphql-rps", 1, "upstream GraphQL reads per second per process")
+	burst := flag.Int("graphql-burst", 2, "maximum burst of upstream GraphQL reads per process")
 	flag.Parse()
-	a, err := newArchive(*upstream)
+	a, err := newArchive(*upstream, *readsPerSecond, *burst)
 	if err != nil {
 		log.Fatal(err)
 	}
