@@ -59,6 +59,10 @@ Choose one stream per module. Each invocation receives a JSON envelope and retur
 
 Operators install up to eight modules via absolute file paths and SHA-256 digests at startup. The sandbox supplies no wallet, signing, direct networking or SQL access. Each module can declare [cached HTTPS feeds and PostgreSQL views](inputs/README.md) under `inputs`. Embedded hosts can supply fixed `local` queries. Unavailable required inputs produce an error frame. Keep the listeners on a trusted network. They have no built-in user authentication or remote code upload.
 
+## Observe IBC transfers
+
+The optional [IBC app](docs/ibc.md) tracks transfer sends, receipts, acknowledgements and timeouts on the committed feed. Compare both ends of a channel to measure delivery and model alternative timing without signing.
+
 ## Archive and query
 
 The archive commands support the `phoenix-1`, `pledge-1`, `pledge-2` and `pledge-3` lanes. Use a dedicated PostgreSQL database and identical chain, lane, incarnation and checkpoint settings across processes. The worker applies migrations. Start it with a writer role, then use a separate reader role for the API.
