@@ -2,8 +2,10 @@ package relay
 
 import (
 	"context"
+	"encoding/binary"
 	"encoding/hex"
 	"errors"
+	channel "github.com/cosmos/ibc-go/v8/modules/core/04-channel/types"
 	"net"
 	"strconv"
 	"strings"
@@ -39,4 +41,17 @@ func validatePeer(peer string) error {
 		return errors.New("invalid block peer")
 	}
 	return nil
+}
+
+// The allocation counter is proof of access to the IBC store. It is not a
+// channel reservation. Always take the final channel ID from the handshake.
+func verifiedSequence(ctx context.Context, s checkedStore) (uint64, error) {
+	b, e := read(ctx, s, []byte(channel.KeyNextChannelSequence), s.header.Height-1)
+	if e != nil {
+		return 0, e
+	}
+	if len(b) != 8 {
+		return 0, errors.New("missing or malformed next channel sequence")
+	}
+	return binary.BigEndian.Uint64(b), nil
 }

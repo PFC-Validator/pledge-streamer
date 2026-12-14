@@ -2,6 +2,7 @@ package relay
 
 import (
 	"context"
+	channel "github.com/cosmos/ibc-go/v8/modules/core/04-channel/types"
 	"os"
 	"path/filepath"
 	"strings"
@@ -152,5 +153,68 @@ func TestOnlyWaitForPublication(t *testing.T) {
 	_, other := sourceFixture(t)
 	if _, err := o.checked(t.Context(), other, &h, prev, now); err == nil || err == errAwaitCommit {
 		t.Fatal("conflicting head must not look like a delay")
+	}
+}
+
+func TestAwaitChannel(t *testing.T) {
+	o, _ := sourceFixture(t)
+	cfg := o.cfg
+	cfg.Chain = "provider"
+	cfg.Routes = nil
+	if _, e := cfg.validate(false); e == nil {
+		t.Fatal("implicit empty route list")
+	}
+	cfg.IBCOnly.AwaitChannel = true
+	if _, e := cfg.validate(false); e != nil {
+		t.Fatal(e)
+	}
+	if _, e := cfg.validate(true); e == nil {
+		t.Fatal("broadcast accepted")
+	}
+	obs, e := cfg.onlyObserver()
+	if e != nil {
+		t.Fatal(e)
+	}
+	obs.Observe(cfg.Chain, 2, "rpc", time.Now(), []byte(`{"height":"2","txs_results":[]}`))
+	if s := obs.Snapshot(); len(s.Blocks) != 1 || len(s.Events) != 0 {
+		t.Fatal(s)
+	}
+	r := onlyReader{cfg: cfg, status: onlyStatus{Height: 3, Time: time.Now(), ProofHeight: 2}}
+	if r.ready() {
+		t.Fatal("no counter proof")
+	}
+	a, b := o.cfg.Routes[0].A, o.cfg.Routes[0].B
+	for _, v := range [][]byte{nil, {1}, {0, 0, 0, 0, 0, 0, 0, 0}, {0, 0, 0, 0, 0, 0, 1, 2}} {
+		n := newPrepareNode(t, a, b, "07-tendermint-1", "07-tendermint-2")
+		if v != nil {
+			n.kv.Set([]byte(channel.KeyNextChannelSequence), v)
+		}
+		n.seal(t, cfg.Chain, time.Now().UTC())
+		seq, e := verifiedSequence(t.Context(), checkedStore{n, n.tip.SignedHeader})
+		if len(v) != 8 {
+			if e == nil {
+				t.Fatal("accepted invalid counter")
+			}
+			continue
+		}
+		if e != nil || seq != uint64(v[6])*256+uint64(v[7]) {
+			t.Fatal(seq, e)
+		}
+		r.status.Sequence = &seq
+		if !r.ready() {
+			t.Fatal("valid counter proof")
+		}
+		if _, e := verifiedSequence(t.Context(), checkedStore{tamperStore{n}, n.tip.SignedHeader}); e == nil {
+			t.Fatal("accepted tampered counter")
+		}
+	}
+	cfg.Routes = o.cfg.Routes
+	if _, e := cfg.validate(false); e == nil {
+		t.Fatal("routes accepted")
+	}
+	cfg.Routes = nil
+	cfg.Chain = ibc.Pledge2Chain
+	if _, e := cfg.validate(false); e == nil {
+		t.Fatal("shared rehearsal chain accepted")
 	}
 }
