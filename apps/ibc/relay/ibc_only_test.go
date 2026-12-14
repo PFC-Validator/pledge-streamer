@@ -137,3 +137,20 @@ func TestOnlyResults(t *testing.T) {
 		t.Fatal("changed tx code")
 	}
 }
+
+func TestOnlyWaitForPublication(t *testing.T) {
+	o, n := sourceFixture(t)
+	now := time.Now()
+	prev := &checkedBlock{header: n.tip.SignedHeader, validators: n.vals}
+	h := prev.header.Height + 1
+	if _, err := o.checked(t.Context(), n, &h, prev, now); err != errAwaitCommit {
+		t.Fatalf("same fresh head must not fail over: %v", err)
+	}
+	if _, err := o.checked(t.Context(), n, &h, prev, now.Add(time.Minute)); err == nil || err == errAwaitCommit {
+		t.Fatal("stalled provider should fail over")
+	}
+	_, other := sourceFixture(t)
+	if _, err := o.checked(t.Context(), other, &h, prev, now); err == nil || err == errAwaitCommit {
+		t.Fatal("conflicting head must not look like a delay")
+	}
+}

@@ -165,8 +165,25 @@ func (o *onlyReader) save(h cm.SignedHeader) error {
 	return os.Rename(f.Name(), cfg.File)
 }
 
+var errAwaitCommit = errors.New("awaiting next commit")
+
 func (o *onlyReader) checked(ctx context.Context, n Source, h *int64, prev *checkedBlock, now time.Time) (*checkedBlock, error) {
-	r, e := n.Commit(ctx, h)
+	// At the live edge, an announced block may precede RPC publication.
+	// A matching, still fresh tip is normal. Do not charge the fallback
+	// endpoint for a block which has not been published yet.
+	request := h
+	if prev != nil && h != nil && *h == prev.header.Height+1 && now.Sub(prev.header.Time) < 25*time.Second {
+		request = nil
+	}
+	r, e := n.Commit(ctx, request)
+	if e == nil && request == nil && h != nil && r != nil && r.Header != nil && r.Commit != nil {
+		if r.Height == prev.header.Height && r.SignedHeader.ValidateBasic(o.cfg.Chain) == nil && bytes.Equal(r.Header.Hash(), prev.header.Header.Hash()) {
+			return nil, errAwaitCommit
+		}
+		if r.Height > *h {
+			r, e = n.Commit(ctx, h)
+		}
+	}
 	if e != nil {
 		return nil, e
 	}
@@ -455,6 +472,7 @@ func (o *onlyReader) ABCIQueryWithOptions(ctx context.Context, path string, key 
 func (o *onlyReader) loop(ctx context.Context, blocks <-chan blockHint) error {
 	timer := time.NewTimer(0)
 	defer timer.Stop()
+	var pending blockHint
 	for {
 		var hint blockHint
 		select {
@@ -462,17 +480,25 @@ func (o *onlyReader) loop(ctx context.Context, blocks <-chan blockHint) error {
 			return nil
 		case hint = <-blocks:
 		case <-timer.C:
+			hint = pending
+			pending = blockHint{}
 		}
 		if hint.block != nil && (hint.block.Height <= o.cfg.IBCOnly.Height || o.last != nil && hint.block.Height <= o.last.header.Height) {
 			continue
 		}
-		success := false
+		success, waiting := false, false
 		for i := range o.sources {
 			idx := (o.active + i) % len(o.sources)
 			check, cancel := context.WithTimeout(ctx, 45*time.Second)
 			err := o.step(check, idx, hint)
 			cancel()
+			if errors.Is(err, errAwaitCommit) {
+				waiting = true
+				pending = hint
+				break
+			}
 			if err == nil {
+				pending = blockHint{}
 				success = true
 				break
 			}
@@ -485,12 +511,15 @@ func (o *onlyReader) loop(ctx context.Context, blocks <-chan blockHint) error {
 			slog.Warn("IBC-only deferred", "provider", idx, "err", err)
 		}
 		delay := 4 * time.Second
+		if waiting {
+			delay = 2 * time.Second
+		}
 		if success {
 			delay = 9 * time.Second
 			if len(o.cfg.IBCOnly.BlockPeers) == 0 {
 				delay = 6 * time.Second
 			}
-			if time.Since(o.last.header.Time) > 14*time.Second || hint.block != nil && hint.block.Height > o.last.header.Height {
+			if time.Since(o.last.header.Time) > 25*time.Second || hint.block != nil && hint.block.Height > o.last.header.Height {
 				delay = 200 * time.Millisecond
 			}
 		}
