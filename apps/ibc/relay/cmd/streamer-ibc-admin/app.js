@@ -90,6 +90,12 @@ function workerState(e) {
   const w = worker(e);
   if (!test(e.Chain)) return "Monitor only";
   if (
+    disconnected ||
+    f.Nodes[number(e.Chain)]?.Problem ||
+    f.Nodes[number(w?.Peer)]?.Problem
+  )
+    return "Reader offline";
+  if (
     !w ||
     w.Client !== e.Client ||
     w.Peer !==
@@ -106,7 +112,9 @@ function workerState(e) {
         ? "Waiting"
         : "Deferred";
   if (!w.LastTx) return "Confirming";
+  if (!Date.parse(w.Expires) || !Date.parse(w.Refresh)) return "Unconfirmed";
   if (Date.parse(w.Expires) < Date.now()) return "Expired";
+  if (Date.parse(w.Refresh) < Date.now() - 120000) return "Refresh overdue";
   return "Running";
 }
 const okRoute = (l) =>
@@ -226,6 +234,7 @@ function maintenance(e) {
   const w = worker(e);
   return (
     row("Automatic relay", esc(workerState(e))) +
+    (w ? row("State source", "P2P headers · RPC proofs") : "") +
     (!w
       ? ""
       : (w.Error ? `<p class="warn">${esc(w.Error)}</p>` : "") +
@@ -626,7 +635,8 @@ function action(key) {
     panel(
       "ICS-20 / UNORDERED",
       pair(...l.Ends.map((e) => e.Chain)),
-      health(l) +
+      row("Channel clients", health(l)) +
+        row("Route", esc(routeState(l))) +
         l.Ends.map((e, j) => {
           let d = l.Directions[j];
           return (
