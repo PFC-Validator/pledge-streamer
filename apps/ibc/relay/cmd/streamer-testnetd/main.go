@@ -266,6 +266,9 @@ func main() {
 			c.Routes = append(c.Routes, ibc.Route{A: r.a.id(), B: r.b.id()})
 		}
 		hc := &http.Client{Timeout: 10 * time.Second, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
+		if c.Chain == o {
+			hc.Transport = &budget{transport: http.DefaultTransport}
+		}
 		client, e := rpc.NewWithClient(c.IBCOnly.Providers[0], "/websocket", hc)
 		if e != nil {
 			log.Fatal(e)
@@ -288,7 +291,9 @@ func main() {
 		t := tx.Config{ChainID: c.Chain, Address: w.Address, PublicKey: w.PublicKey, GasPrice: n.price + n.denom, MaxFee: fmt.Sprint(n.max) + n.denom, MaxGas: 2000000, Signer: "/bin/relay-sign", Broadcast: *live}
 		nd := &node{HTTP: client, config: t, dir: filepath.Dir(c.IBCOnly.File)}
 		d.nodes[c.Chain] = nd
-		g.Go(func() error { return relay.RunTestObserver(run, c, func(s ibc.Snapshot) { nd.notify(s, d.wake) }) })
+		g.Go(func() error {
+			return relay.RunTestObserver(run, c, func(s ibc.Snapshot) { nd.notify(s, d.wake) }, hc.Transport)
+		})
 	}
 	g.Go(func() error { return d.run(run) })
 	if e := g.Wait(); e != nil {
