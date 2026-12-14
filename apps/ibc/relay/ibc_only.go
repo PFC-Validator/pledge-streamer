@@ -525,6 +525,9 @@ func (o *onlyReader) loop(ctx context.Context, blocks <-chan blockHint) error {
 		case <-ctx.Done():
 			return nil
 		case hint = <-blocks:
+			if o.onCommit != nil && o.cfg.IBCOnly.ProofOnly && o.last != nil && time.Since(o.last.header.Time) < 6*time.Second {
+				continue
+			}
 		case <-timer.C:
 			hint = pending
 			pending = blockHint{}
@@ -569,14 +572,21 @@ func (o *onlyReader) loop(ctx context.Context, blocks <-chan blockHint) error {
 				delay = 200 * time.Millisecond
 			}
 		}
+		if !success && !waiting && o.onCommit != nil {
+			select {
+			case <-ctx.Done():
+				return nil
+			case <-time.After(10 * time.Second):
+			}
+		}
 		timer.Reset(delay)
 	}
 }
-func runOnly(ctx context.Context, c Config) error { return runObserver(ctx, c, nil) }
+func runOnly(ctx context.Context, c Config) error { return runObserver(ctx, c, nil, nil) }
 
 // RunTestObserver exposes verified block notifications in-process. No signing
 // authority is passed to the reader. The callback must never block ingestion.
-func RunTestObserver(ctx context.Context, c Config, notify func(ibc.Snapshot)) error {
+func RunTestObserver(ctx context.Context, c Config, notify func(ibc.Snapshot), transport http.RoundTripper) error {
 	if c.IBCOnly == nil || notify == nil {
 		return errors.New("missing IBC-only configuration or callback")
 	}
@@ -592,9 +602,9 @@ func RunTestObserver(ctx context.Context, c Config, notify func(ibc.Snapshot)) e
 	if err := c.validateReader(false, true); err != nil {
 		return err
 	}
-	return runObserver(ctx, c, notify)
+	return runObserver(ctx, c, notify, transport)
 }
-func runObserver(ctx context.Context, c Config, notify func(ibc.Snapshot)) error {
+func runObserver(ctx context.Context, c Config, notify func(ibc.Snapshot), transport http.RoundTripper) error {
 	obs, e := c.onlyObserver()
 	if e != nil {
 		return e
@@ -604,7 +614,7 @@ func runObserver(ctx context.Context, c Config, notify func(ibc.Snapshot)) error
 		return e
 	}
 	for _, addr := range c.IBCOnly.Providers {
-		hc := &http.Client{Timeout: 8 * time.Second, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
+		hc := &http.Client{Transport: transport, Timeout: 8 * time.Second, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
 		n, e := cmhttp.NewWithClient(addr, "/websocket", hc)
 		if e != nil {
 			return e
