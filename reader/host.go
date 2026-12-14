@@ -14,6 +14,11 @@ import (
 func NewLiveFeed(ctx context.Context, c Config, detector signals.Detector) (*signals.Feed, error) {
 	l := c.Lane
 	f := signals.NewFeed(l.ChainID, detector)
+	if len(c.IBCRoutes) > 0 {
+		if err := f.EnableIBC(c.IBCRoutes); err != nil {
+			return nil, err
+		}
+	}
 	id := signals.Identity{Lane: l.Slug, Chain: l.ChainID, Incarnation: l.Incarnation}
 	if err := f.ConfigureHost(ctx, c.Manifest, id, c.Local, c.Admissions); err != nil {
 		return nil, err

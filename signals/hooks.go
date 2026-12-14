@@ -15,6 +15,7 @@ type tip struct {
 // PublishBlock takes ordered raw transactions when requested. Transaction
 // modules receive one batch per committed block, including failed results.
 func (f *Feed) PublishBlock(chain string, height int64, hash, source string, at time.Time, results, header json.RawMessage, txs [][]byte) {
+	f.ibc.Observe(chain, height, source, at, results)
 	if f.plugins == nil {
 		f.Publish(chain, height, hash, source, at, results)
 		return

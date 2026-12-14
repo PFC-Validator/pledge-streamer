@@ -18,6 +18,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/PFC-Validator/pledge-streamer/apps/ibc"
 	"github.com/PFC-Validator/pledge-streamer/archive"
 	"github.com/PFC-Validator/pledge-streamer/archivefeed"
 	"github.com/PFC-Validator/pledge-streamer/comet"
@@ -28,6 +29,7 @@ import (
 // Config identifies one network generation. The checkpoint must be obtained
 // independently from a trusted source. The first Commit must match it.
 type Config struct {
+	IBCRoutes  []ibc.Route
 	Lane       archive.Lane
 	Manifest   string
 	Local      signals.LocalRead
@@ -179,6 +181,7 @@ func (r *Reader) Handler() http.Handler {
 	if r.feed.Configured() {
 		r.feed.Register(m)
 	} else {
+		r.feed.RegisterIBC(m)
 		m.HandleFunc("GET /generators", func(w http.ResponseWriter, _ *http.Request) {
 			reply(w, map[string]any{"schema": 1, "modules": []string{}})
 		})

@@ -9,6 +9,7 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/PFC-Validator/pledge-streamer/gqlapi"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
@@ -22,7 +23,7 @@ func proxy(t *testing.T, h http.HandlerFunc) *archive {
 	t.Helper()
 	upstream := httptest.NewServer(h)
 	t.Cleanup(upstream.Close)
-	a, err := newArchive(upstream.URL + "/graphql")
+	a, err := newArchive(upstream.URL+"/graphql", 1, 2)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -163,6 +164,27 @@ func TestFailureHandling(t *testing.T) {
 	}
 	if calls.Load() != 2 {
 		t.Error("redirect followed or budget exceeded")
+	}
+}
+
+func TestUpstreamBudget(t *testing.T) {
+	const endpoint = "http://localhost/graphql"
+	for _, tc := range [][2]int{{0, 20}, {-1, 20}, {10, 0}, {10, -1}} {
+		if _, err := newArchive(endpoint, tc[0], tc[1]); err == nil {
+			t.Errorf("accepted invalid budget %v", tc)
+		}
+	}
+	a, err := newArchive(endpoint, 10, 20)
+	if err != nil {
+		t.Fatal(err)
+	}
+	now := time.Now()
+	if !a.budget.AllowN(now, 20) || a.budget.AllowN(now, 1) {
+		t.Fatal("expected an initial burst of exactly 20 reads")
+	}
+	later := now.Add(time.Second)
+	if !a.budget.AllowN(later, 10) || a.budget.AllowN(later, 1) {
+		t.Fatal("expected exactly 10 new reads after one second")
 	}
 }
 
