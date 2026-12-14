@@ -248,3 +248,29 @@ func (o *Observer) Register(m *http.ServeMux) {
 		_ = json.NewEncoder(w).Encode(o.Snapshot())
 	})
 }
+
+// Restore resumes an IBC-only observation window from a local checkpoint.
+// The cursor is the last block whose results were processed.
+func (o *Observer) Restore(s Snapshot, cursor int64) error {
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	if s.Chain != o.s.Chain || len(s.Blocks) == 0 || len(s.Blocks) > MaxBlocks || len(s.Events) > MaxEvents || s.Blocks[len(s.Blocks)-1].Height != cursor {
+		return errors.New("wrong observation checkpoint")
+	}
+	times := map[int64]int64{}
+	for i, b := range s.Blocks {
+		if b.Seen <= 0 || b.Height < 1 || i > 0 && (b.Height != s.Blocks[i-1].Height+1 || b.Seen < s.Blocks[i-1].Seen) {
+			return errors.New("invalid observation clock")
+		}
+		times[b.Height] = b.Seen
+	}
+	for _, e := range s.Events {
+		if times[e.Height] != e.Seen || e.Seen <= 0 || o.peers[e.Src] != e.Dst || e.Src.Chain != s.Chain && e.Dst.Chain != s.Chain {
+			return errors.New("event outside configured checkpoint")
+		}
+	}
+	s.Blocks = append([]Clock(nil), s.Blocks...)
+	s.Events = append([]Event(nil), s.Events...)
+	o.s = s
+	return nil
+}

@@ -170,7 +170,7 @@ func TestValidatorRotation(t *testing.T) {
 func TestPagination(t *testing.T) {
 	vals, _ := cmtypes.RandValidatorSet(110, 10)
 	src := node{vals: map[int64]*cmtypes.ValidatorSet{11: vals}}
-	if _, err := validators(context.Background(), src, 11, vals.Hash()); err != nil {
+	if _, err := Validators(context.Background(), src, 11, vals.Hash()); err != nil {
 		t.Fatal(err)
 	}
 }

@@ -27,6 +27,7 @@ type network struct {
 }
 
 var networks = map[string]network{
+	"secret-4":    {"secret", "uscrt", false},
 	"phoenix-1":   {"terra", "uluna", false},
 	"osmosis-1":   {"osmo", "uosmo", false},
 	"injective-1": {"inj", "inj", true},
