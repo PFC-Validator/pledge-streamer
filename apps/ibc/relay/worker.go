@@ -17,6 +17,8 @@ import (
 )
 
 type Config struct {
+	Profile     string            `json:"profile,omitempty"`
+	Standby     bool              `json:"standby,omitempty"`
 	Chain       string            `json:"chain_id"`
 	Feed        string            `json:"feed"`
 	RPC         string            `json:"local_rpc"`
@@ -29,6 +31,9 @@ type Config struct {
 }
 
 func (c Config) validate(live bool) (string, error) {
+	if c.Standby || c.Profile != "" || c.Chain == ibc.Pledge2Chain {
+		return "", c.validateStandby(live)
+	}
 	prefix := map[string]string{"phoenix-1": "terra", "injective-1": "inj", "osmosis-1": "osmo"}[c.Chain]
 	if prefix == "" || len(c.Peers) == 0 || len(c.Peers) > 2 || c.Mesh.Listen == "" {
 		return "", errors.New("missing supported local chain, peer or listen address")
@@ -75,6 +80,9 @@ func Run(ctx context.Context, c Config, live bool) error {
 	signer, err := c.validate(live)
 	if err != nil {
 		return err
+	}
+	if c.Standby {
+		return runStandby(ctx, c, false)
 	}
 	tlsConf, err := c.Mesh.config()
 	if err != nil {

@@ -150,3 +150,32 @@ func TestStartRelay(t *testing.T) {
 		t.Fatal("listener failed to stop")
 	}
 }
+
+func TestStandbyLimits(t *testing.T) {
+	q := new(relayQueries)
+	server := httptest.NewServer(localHandler(&core.Environment{ProxyAppQuery: q}, false, true))
+	defer server.Close()
+	node, err := rpchttp.New(server.URL, "/websocket")
+	if err != nil {
+		t.Fatal(err)
+	}
+	opts := rpcclient.ABCIQueryOptions{Prove: true, Height: 99}
+	if _, err = node.ABCIQueryWithOptions(t.Context(), "/store/ibc/key", []byte("nextChannelSequence"), opts); err != nil {
+		t.Fatal(err)
+	}
+	if _, err = node.ABCIQueryWithOptions(t.Context(), "/store/ibc/key", []byte("other"), opts); err == nil {
+		t.Fatal("arbitrary query allowed")
+	}
+	if _, err = node.ABCIQuery(t.Context(), "/cosmos.tx.v1beta1.Service/Simulate", []byte("tx")); err == nil {
+		t.Fatal("simulation allowed")
+	}
+	if _, err = node.BroadcastTxSync(t.Context(), types.Tx("tx")); err == nil {
+		t.Fatal("broadcast allowed")
+	}
+	if _, err = node.BlockResults(t.Context(), nil); err == nil {
+		t.Fatal("unneeded block results allowed")
+	}
+	if q.calls.Load() != 1 {
+		t.Fatal("unexpected application calls")
+	}
+}

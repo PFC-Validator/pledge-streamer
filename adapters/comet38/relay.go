@@ -25,6 +25,10 @@ const relayRequestLimit = 2 << 20
 // Serve on a dedicated loopback listener only. The explicitly enabled sync
 // broadcast method forwards signed transactions to CheckTx, without signing.
 func RelayHandler(env *core.Environment, broadcast bool) http.Handler {
+	return localHandler(env, broadcast, false)
+}
+
+func localHandler(env *core.Environment, broadcast, standby bool) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		peer, _, err := net.SplitHostPort(r.RemoteAddr)
 		host := r.Host
@@ -59,7 +63,7 @@ func RelayHandler(env *core.Environment, broadcast bool) http.Handler {
 			return
 		}
 		ctx := &rpctypes.Context{JSONReq: &req, HTTPReq: r}
-		response := relayCall(env, ctx, broadcast)
+		response := relayCall(env, ctx, broadcast, standby)
 		w.Header().Set("Cache-Control", "no-store")
 		_ = rpcserver.WriteRPCResponseHTTP(w, response)
 	})
@@ -67,7 +71,7 @@ func RelayHandler(env *core.Environment, broadcast bool) http.Handler {
 
 // Decode only the named parameters used by Comet's HTTP client. A single
 // request cannot trigger arbitrary RPC methods, REST routes or batch calls.
-func relayCall(env *core.Environment, ctx *rpctypes.Context, broadcast bool) rpctypes.RPCResponse {
+func relayCall(env *core.Environment, ctx *rpctypes.Context, broadcast, standby bool) rpctypes.RPCResponse {
 	req := ctx.JSONReq
 	var p struct {
 		Height  *int64            `json:"height"`
@@ -86,6 +90,9 @@ func relayCall(env *core.Environment, ctx *rpctypes.Context, broadcast bool) rpc
 	}
 	if p.Height != nil && *p.Height < 0 {
 		return invalid()
+	}
+	if standby && req.Method != "commit" && !(req.Method == "abci_query" && p.Path == "/store/ibc/key" && string(p.Data) == "nextChannelSequence" && p.Prove && p.Height != nil && *p.Height > 1) {
+		return rpctypes.RPCMethodNotFoundError(req.ID)
 	}
 	var result any
 	var err error
@@ -137,6 +144,15 @@ func relayCall(env *core.Environment, ctx *rpctypes.Context, broadcast bool) rpc
 // StartRelay serves a dedicated local RPC listener until cancellation.
 // A numeric loopback address is required to avoid wildcard and DNS binds.
 func StartRelay(ctx context.Context, env *core.Environment, listen string, broadcast bool) error {
+	return startLocal(ctx, env, listen, broadcast, false)
+}
+
+// StartStandby permits only committed headers and the IBC next-channel
+// sequence proof. A standby worker never needs an account or a packet.
+func StartStandby(ctx context.Context, env *core.Environment, listen string) error {
+	return startLocal(ctx, env, listen, false, true)
+}
+func startLocal(ctx context.Context, env *core.Environment, listen string, broadcast, standby bool) error {
 	addr, err := netip.ParseAddrPort(listen)
 	if err != nil || !addr.Addr().IsLoopback() || addr.Addr().Zone() != "" {
 		return errors.New("relay listener requires a numeric loopback address and port")
@@ -149,7 +165,7 @@ func StartRelay(ctx context.Context, env *core.Environment, listen string, broad
 		return err
 	}
 	srv := &http.Server{
-		Handler:           RelayHandler(env, broadcast),
+		Handler:           localHandler(env, broadcast, standby),
 		ReadHeaderTimeout: 2 * time.Second,
 		ReadTimeout:       5 * time.Second,
 		WriteTimeout:      15 * time.Second,

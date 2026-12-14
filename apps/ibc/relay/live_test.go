@@ -15,7 +15,7 @@ import (
 // because the destination stores the acknowledgement commitment.
 func TestLocalReader(t *testing.T) {
 	chain := os.Getenv("STREAMER_TEST_CHAIN")
-	if chain == "" {
+	if chain == "" || chain == ibc.Pledge2Slug {
 		t.Skip("requires local reader")
 	}
 	cfg := example(t, chain)

@@ -53,3 +53,18 @@ To run the optional read-only check on forwarded ports, set `STREAMER_TEST_CHAIN
 * One exclusive journal per account records a lifetime ceiling of 1 to 10,000 attempts. The fee ceiling is per attempt. A durable reservation happens before signing. A signer failure or ambiguous RPC response consumes that reservation. The worker never automatically signs the same action twice. On restart keep both the journal and its lock file. Review failures before authorizing any manual retry.
 
 The worker polls every 350 ms when idle. The observer holds at most 2,048 block times and 512 events. Live workers journal up to 4,096 unresolved hints across restarts. Identifiers are retained without packet payloads. A hint still requires original block results. A worker offline beyond the observer window can miss packets entirely. Keep existing relayers in service until measured coverage, signer policy and operating costs have been verified.
+
+## Pledge-2 standby
+
+[The Pledge-2 profile](../apps/ibc/relay/examples/pledge-2.json) opens no listener and connects only to the local node. It deliberately selects no remote networks. The profile rejects a peer, route, signer, fee policy, journal, mesh configuration or broadcast flag. No transfer observer is needed.
+
+Pledge-2 and Pledge-1 share the consensus chain ID `pledgeway-rehearsal-1`. Both Pledge-2 RPCs returned block hash `7D71FCA0F31F60412CB86F6CA2CE827ABEBBE191E42E3752652319CA7D9EECA6` at height 24185200 on December 14, 2026. The worker checks that checkpoint and verifies the next-channel sequence proof against the latest local committed header. The sequence is an allocation counter. It does not count usable paths.
+
+Use the embedded `comet38.StartStandby` interface on numeric loopback. Keep the pinned block in local history. The one-shot command below checks the fork and proof. Omit the check flag for a check every 30 seconds. A mismatch stops the worker.
+
+```sh
+cd apps/ibc/relay
+go run ./cmd/streamer-relay -config examples/pledge-2.json -check-standby
+```
+
+A new fork needs a separately verified checkpoint. Inherited Phoenix channel numbers do not establish a return path to this fork. Activating Pledge-2 later requires explicitly selected counterparties, matching clients on both ends, a reviewed channel allowlist and a separate execution policy. Never copy a Phoenix relay account or journal into a rehearsal.

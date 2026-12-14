@@ -1,0 +1,8 @@
+{
+  "profile": "pledge-2",
+  "chain_id": "pledgeway-rehearsal-1",
+  "standby": true,
+  "local_rpc": "http://127.0.0.1:8871",
+  "peers": {},
+  "routes": []
+}

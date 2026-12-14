@@ -17,6 +17,7 @@ import (
 func main() {
 	path := flag.String("config", "", "worker config JSON")
 	live := flag.Bool("broadcast", false, "allow signing only when the local config also enables broadcast")
+	check := flag.Bool("check-standby", false, "verify one local standby checkpoint and IBC store proof, then exit")
 	flag.Parse()
 	if *path == "" || flag.NArg() != 0 {
 		flag.Usage()
@@ -38,6 +39,15 @@ func main() {
 	f.Close()
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
+	if *check {
+		if *live {
+			log.Fatal("standby and broadcast are mutually exclusive")
+		}
+		if err = relay.CheckStandby(ctx, cfg); err != nil {
+			log.Fatal(err)
+		}
+		return
+	}
 	if err = relay.Run(ctx, cfg, *live); err != nil {
 		log.Fatal(err)
 	}
