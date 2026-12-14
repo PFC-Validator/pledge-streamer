@@ -115,6 +115,12 @@ func (n *endpoint) snapshot(ctx context.Context) (ibc.Snapshot, error) {
 // Decode typed requests and reconstruct calls. Never tunnel a caller's body,
 // headers, query URL, or batch through to the local Comet listener.
 func peerHandler(node Source, snapshot func(context.Context) (ibc.Snapshot, error)) http.Handler {
+	return readOnlyHandler(node, snapshot, false)
+}
+
+// The mesh always requires a verified client certificate. Only the dedicated
+// numeric-loopback server can install the local variant.
+func readOnlyHandler(node Source, snapshot func(context.Context) (ibc.Snapshot, error), local bool) http.Handler {
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /ibc/observations", func(w http.ResponseWriter, r *http.Request) {
 		s, err := snapshot(r.Context())
@@ -171,7 +177,14 @@ func peerHandler(node Source, snapshot func(context.Context) (ibc.Snapshot, erro
 	})
 	slots := make(chan struct{}, 12)
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.TLS == nil || len(r.TLS.VerifiedChains) == 0 {
+		if local {
+			peer, _, e := net.SplitHostPort(r.RemoteAddr)
+			host, _, err := net.SplitHostPort(r.Host)
+			if e != nil || err != nil || !net.ParseIP(peer).IsLoopback() || !net.ParseIP(host).IsLoopback() || r.Header.Get("Origin") != "" {
+				http.Error(w, "loopback only", 403)
+				return
+			}
+		} else if r.TLS == nil || len(r.TLS.VerifiedChains) == 0 {
 			http.Error(w, "worker certificate required", 403)
 			return
 		}

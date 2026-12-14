@@ -138,3 +138,28 @@ func TestOwnershipAndRecovery(t *testing.T) {
 		t.Fatal(err)
 	}
 }
+
+func TestLocalAndMeshSeparation(t *testing.T) {
+	snapshot := func(context.Context) (ibc.Snapshot, error) { return ibc.Snapshot{Chain: "example-1"}, nil }
+	local, mesh := readOnlyHandler(nil, snapshot, true), peerHandler(nil, snapshot)
+	for _, tc := range []struct {
+		h                  http.Handler
+		host, peer, origin string
+		code               int
+	}{
+		{local, "127.0.0.1:8871", "127.0.0.1:2000", "", 200},
+		{local, "127.0.0.1:8871", "192.0.2.1:2000", "", 403},
+		{local, "127.0.0.1:8871", "127.0.0.1:2000", "https://example.org", 403},
+		{local, "example.org:8871", "127.0.0.1:2000", "", 403},
+		{mesh, "127.0.0.1:8871", "127.0.0.1:2000", "", 403},
+	} {
+		req := httptest.NewRequest("GET", "http://"+tc.host+"/ibc/observations", nil)
+		req.RemoteAddr = tc.peer
+		req.Header.Set("Origin", tc.origin)
+		resp := httptest.NewRecorder()
+		tc.h.ServeHTTP(resp, req)
+		if resp.Code != tc.code {
+			t.Errorf("host %s remote %s: got %d, want %d", tc.host, tc.peer, resp.Code, tc.code)
+		}
+	}
+}

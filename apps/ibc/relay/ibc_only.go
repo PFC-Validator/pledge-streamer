@@ -412,11 +412,21 @@ func (o *onlyReader) Commit(_ context.Context, h *int64) (*core.ResultCommit, er
 	return &core.ResultCommit{SignedHeader: b.header}, nil
 }
 func (o *onlyReader) Validators(ctx context.Context, h *int64, page, per *int) (*core.ResultValidators, error) {
-	b, n, e := o.lookup(h)
+	// An ICS-07 update needs the validator set immediately after the
+	// counterparty's trusted height, which may predate the local ring.
+	// The receiving light client authenticates these pages against its
+	// trusted NextValidatorsHash before using any of their voting power.
+	tip, n, e := o.lookup(nil)
 	if e != nil {
 		return nil, e
 	}
-	return n.Validators(ctx, &b.header.Height, page, per)
+	if h == nil {
+		h = &tip.header.Height
+	}
+	if *h < 1 || *h > tip.header.Height || page != nil && (*page < 1 || *page > 10000) || per != nil && (*per < 1 || *per > 100) {
+		return nil, errors.New("invalid validator request")
+	}
+	return n.Validators(ctx, h, page, per)
 }
 func (o *onlyReader) BlockResults(ctx context.Context, h *int64) (*core.ResultBlockResults, error) {
 	if h == nil {
@@ -537,8 +547,7 @@ func runOnly(ctx context.Context, c Config) error {
 		}
 		w.WriteHeader(204)
 	})
-	api := peerHandler(o, o.snapshot)
-	mux.Handle("/", api)
+	mux.Handle("/", readOnlyHandler(o, o.snapshot, true))
 	u, _ := url.Parse(c.RPC)
 	srv := &http.Server{Addr: u.Host, Handler: mux, ReadHeaderTimeout: 3 * time.Second, ReadTimeout: 5 * time.Second, WriteTimeout: 15 * time.Second, IdleTimeout: 30 * time.Second}
 	group.Go(func() error {
@@ -554,7 +563,7 @@ func runOnly(ctx context.Context, c Config) error {
 		if e != nil {
 			return e
 		}
-		remote := &http.Server{Addr: c.Mesh.Listen, Handler: api, TLSConfig: tls, ReadHeaderTimeout: 3 * time.Second, ReadTimeout: 5 * time.Second, WriteTimeout: 15 * time.Second, IdleTimeout: 30 * time.Second}
+		remote := &http.Server{Addr: c.Mesh.Listen, Handler: peerHandler(o, o.snapshot), TLSConfig: tls, ReadHeaderTimeout: 3 * time.Second, ReadTimeout: 5 * time.Second, WriteTimeout: 15 * time.Second, IdleTimeout: 30 * time.Second}
 		group.Go(func() error {
 			err := remote.ListenAndServeTLS("", "")
 			if errors.Is(err, http.ErrServerClosed) {
