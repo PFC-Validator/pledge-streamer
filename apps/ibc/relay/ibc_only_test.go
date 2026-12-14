@@ -218,3 +218,24 @@ func TestAwaitChannel(t *testing.T) {
 		t.Fatal("shared rehearsal chain accepted")
 	}
 }
+func TestProofOnlyIsolation(t *testing.T) {
+	o, n := sourceFixture(t)
+	o.cfg.IBCOnly.ProofOnly = true
+	if e := o.save(n.tip.SignedHeader); e != nil {
+		t.Fatal(e)
+	}
+	if e := o.restore(); e != nil {
+		t.Fatal(e)
+	}
+	o.status = onlyStatus{Height: 3, ProofHeight: 2, Paths: 1, Time: time.Now(), ProofOnly: true}
+	if !o.ready() {
+		t.Fatal("proof reader not ready")
+	}
+	if _, err := o.snapshot(t.Context()); err == nil {
+		t.Fatal("proof-only exposed a packet feed")
+	}
+	o.cfg.IBCOnly.ProofOnly = false
+	if err := o.restore(); err == nil {
+		t.Fatal("packet reader resumed from sampled checkpoint")
+	}
+}

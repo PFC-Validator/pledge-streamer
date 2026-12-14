@@ -1,0 +1,149 @@
+{
+  "Networks": [
+    {
+      "ID": "phoenix-1",
+      "Name": "Phoenix",
+      "Mode": "observer",
+      "Feed": "http://127.0.0.1:18910",
+      "REST": "https://terra-rest.publicnode.com",
+      "Denom": "uluna",
+      "Testnet": false
+    },
+    {
+      "ID": "osmosis-1",
+      "Name": "Osmosis",
+      "Mode": "observer",
+      "Feed": "http://127.0.0.1:18911",
+      "REST": "https://osmosis-rest.publicnode.com",
+      "Denom": "uosmo",
+      "Testnet": false
+    },
+    {
+      "ID": "injective-1",
+      "Name": "Injective",
+      "Mode": "observer",
+      "Feed": "http://127.0.0.1:18912",
+      "REST": "https://sentry.lcd.injective.network",
+      "Denom": "inj",
+      "Testnet": false
+    },
+    {
+      "ID": "secret-4",
+      "Name": "Secret",
+      "Mode": "ibc-only",
+      "Feed": "http://127.0.0.1:18913",
+      "REST": "https://rest.lavenderfive.com:443/secretnetwork",
+      "Denom": "uscrt",
+      "Testnet": false
+    },
+    {
+      "ID": "pledgeway-rehearsal-1",
+      "Name": "Pledge-2",
+      "Mode": "standby",
+      "Feed": "http://127.0.0.1:18914",
+      "REST": "",
+      "Denom": "uluna",
+      "Testnet": true
+    },
+    {
+      "ID": "provider",
+      "Name": "Provider",
+      "Mode": "ibc-only",
+      "Feed": "http://127.0.0.1:18915",
+      "REST": "https://rest.provider-state-sync-02.hub-testnet.polypore.xyz",
+      "Denom": "uatom",
+      "Testnet": true
+    },
+    {
+      "ID": "osmo-test-5",
+      "Name": "Osmo testnet",
+      "Mode": "proof-only",
+      "Feed": "http://127.0.0.1:18916",
+      "REST": "https://lcd.testnet.osmosis.zone",
+      "Denom": "uosmo",
+      "Testnet": true
+    }
+  ],
+  "Pairs": [
+    [
+      "pledgeway-rehearsal-1",
+      "provider"
+    ],
+    [
+      "pledgeway-rehearsal-1",
+      "osmo-test-5"
+    ]
+  ],
+  "Routes": [
+    {
+      "a": {
+        "chain": "phoenix-1",
+        "channel": "channel-1"
+      },
+      "b": {
+        "chain": "osmosis-1",
+        "channel": "channel-251"
+      }
+    },
+    {
+      "a": {
+        "chain": "phoenix-1",
+        "channel": "channel-255"
+      },
+      "b": {
+        "chain": "injective-1",
+        "channel": "channel-151"
+      }
+    },
+    {
+      "a": {
+        "chain": "osmosis-1",
+        "channel": "channel-122"
+      },
+      "b": {
+        "chain": "injective-1",
+        "channel": "channel-8"
+      }
+    },
+    {
+      "a": {
+        "chain": "secret-4",
+        "channel": "channel-16"
+      },
+      "b": {
+        "chain": "phoenix-1",
+        "channel": "channel-3"
+      }
+    },
+    {
+      "a": {
+        "chain": "secret-4",
+        "channel": "channel-1"
+      },
+      "b": {
+        "chain": "osmosis-1",
+        "channel": "channel-88"
+      }
+    },
+    {
+      "a": {
+        "chain": "secret-4",
+        "channel": "channel-23"
+      },
+      "b": {
+        "chain": "injective-1",
+        "channel": "channel-88"
+      }
+    },
+    {
+      "a": {
+        "chain": "provider",
+        "channel": "channel-603"
+      },
+      "b": {
+        "chain": "osmo-test-5",
+        "channel": "channel-11867"
+      }
+    }
+  ]
+}

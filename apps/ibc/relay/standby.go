@@ -113,3 +113,14 @@ func CheckStandby(ctx context.Context, c Config) error {
 	}
 	return runStandby(ctx, c, true)
 }
+
+// StandbyCheckpoint verifies the Pledge-2 fork pin and store membership for the
+// private operator console. It does not enable any relay or signing capability.
+func StandbyCheckpoint(ctx context.Context, local string) (int64, uint64, error) {
+	node, err := connect(ibc.Pledge2Chain, local, local, nil)
+	if err != nil {
+		return 0, 0, err
+	}
+	defer node.httpClient.CloseIdleConnections()
+	return checkStandby(ctx, node, pledge2Anchor())
+}
