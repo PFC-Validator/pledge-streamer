@@ -13,6 +13,7 @@ const sample = `{"thenNow":{"schemaVersion":1,"as_of":"2026-12-13","builtAt":"20
 
 func TestRejectTLA(t *testing.T) {
 	for _, bad := range []string{
+		strings.ReplaceAll(sample, "2026-12-13", "9999-01-01"),
 		strings.Replace(sample, "schemaVersion\":1", "schemaVersion\":2", 1),
 		strings.Replace(sample, "50", "101", 1),
 		strings.Replace(sample, "2026-12-13", "2026-12-14", 1),

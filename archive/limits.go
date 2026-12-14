@@ -120,7 +120,10 @@ func reportQueryPath(p string) bool {
 }
 
 func bounded(next http.Handler) http.Handler {
-	slots := make(chan struct{}, maxReads)
+	reads := make(chan struct{}, maxReads)
+	ready := make(chan struct{}, 1)
+	// Expensive reports share one slot. Preserve capacity for point reads.
+	aggregates := make(chan struct{}, 1)
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("X-Content-Type-Options", "nosniff")
 		w.Header().Set("Cache-Control", "no-store")
@@ -136,7 +139,21 @@ func bounded(next http.Handler) http.Handler {
 			badRequest(w)
 			return
 		}
-		if u.Path != "/healthz" && u.Path != "/readyz" {
+		if u.Path != "/healthz" {
+			slots := reads
+			if u.Path == "/readyz" {
+				slots = ready
+			}
+			if path.Base(u.Path) == "transfer-totals" || path.Base(u.Path) == "contract-cohorts" {
+				select {
+				case aggregates <- struct{}{}:
+					defer func() { <-aggregates }()
+				default:
+					w.Header().Set("Retry-After", "1")
+					respond(w, http.StatusTooManyRequests, map[string]string{"error": "report busy"})
+					return
+				}
+			}
 			select {
 			case slots <- struct{}{}:
 				defer func() { <-slots }()

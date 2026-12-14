@@ -12,6 +12,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"syscall"
 	"time"
 )
 
@@ -83,6 +84,15 @@ func run(dest, input string) error {
 	}
 	if err := os.MkdirAll(dest, 0750); err != nil {
 		return err
+	}
+	// Lock a stable inode: latest.json is replaced by rename.
+	lock, err := os.OpenFile(filepath.Join(dest, ".import.lock"), os.O_CREATE|os.O_RDWR, 0600)
+	if err != nil {
+		return err
+	}
+	defer lock.Close()
+	if err := syscall.Flock(int(lock.Fd()), syscall.LOCK_EX|syscall.LOCK_NB); err != nil {
+		return fmt.Errorf("cannot lock snapshot directory: %w", err)
 	}
 	path := filepath.Join(dest, "latest.json")
 	cache := tla.Cache{Path: path}

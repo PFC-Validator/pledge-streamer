@@ -15,15 +15,19 @@ import (
 type stateChange struct {
 	Height, Index         int32
 	BlockHash, Store, Key string
-	Value                 *string
+	value                 *string
 	Deleted               bool
 }
 type historicalState struct {
 	Height           int32
 	Status           string
-	BlockHash, Value *string
+	BlockHash, value *string
 	ObservedHeight   *int32
 }
+
+func (s stateChange) Value(ctx context.Context) (*string, error)     { return textField(ctx, s.value) }
+func (s historicalState) Value(ctx context.Context) (*string, error) { return textField(ctx, s.value) }
+
 type stateRange struct {
 	Profile                string
 	StartHeight, EndHeight int32
@@ -86,7 +90,7 @@ func (r *QueryResolver) StateChanges(ctx context.Context, a struct {
  CASE WHEN (c.change->>'delete')::boolean THEN NULL ELSE coalesce(c.change->>'value','') END,COALESCE((c.change->>'delete')::boolean,false)`+captureJoin+writes,
 		"x.height DESC,c.idx DESC", captureComplete, f.args[:4], func(row pgx.CollectableRow) (stateChange, error) {
 			var s stateChange
-			err := row.Scan(&s.Height, &s.BlockHash, &s.Index, &s.Store, &s.Key, &s.Value, &s.Deleted)
+			err := row.Scan(&s.Height, &s.BlockHash, &s.Index, &s.Store, &s.Key, &s.value, &s.Deleted)
 			return s, err
 		}, func(s stateChange) string { return position(s.Height, 0, s.Index) })
 }
@@ -134,7 +138,7 @@ func (r *QueryResolver) StateAt(ctx context.Context, a struct {
  WHEN l.deleted THEN 'DELETED'
  ELSE 'PRESENT' END AS status FROM target LEFT JOIN last_write l ON true)
  SELECT hash,height,status,CASE WHEN status='PRESENT' THEN coalesce(value,'') END FROM checked`,
-		r.id, a.Profile, a.Height, stateMatch(a.Store, &a.Key), a.Store, a.Key).Scan(&out.BlockHash, &out.ObservedHeight, &out.Status, &out.Value)
+		r.id, a.Profile, a.Height, stateMatch(a.Store, &a.Key), a.Store, a.Key).Scan(queryRow{ctx, []any{&out.BlockHash, &out.ObservedHeight, &out.Status, &out.value}})
 	if err != nil {
 		return historicalState{}, errArchive
 	}

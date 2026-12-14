@@ -3,8 +3,10 @@ package graph
 import (
 	"errors"
 	"fmt"
+	"github.com/PFC-Validator/pledge-streamer/internal/store"
 	"os"
 	"testing"
+	"time"
 
 	"github.com/PFC-Validator/pledge-streamer/archive"
 	"github.com/jackc/pgx/v5"
@@ -65,5 +67,65 @@ func TestAGE(t *testing.T) {
 			}
 			return nil
 		}))
+	}
+
+	// A fourth height in a different month spans both row and byte pages.
+	// Shared vertices must survive the expiration of the previous month.
+	db, err := store.Open(ctx, dsn)
+	check(err)
+	defer db.Close()
+	pool := db.Pool()
+	var id int64
+	check(pool.QueryRow(ctx, "SELECT id FROM incarnations WHERE incarnation=1").Scan(&id))
+	check(db.WriteBlocks(ctx, id, []store.Block{{
+		Height: 4, Hash: fmt.Sprintf("%064x", 4), ParentHash: fmt.Sprintf("%064x", 3),
+		Header: []byte(`{"chain_id":"demo"}`), Results: []byte(`{"txs_results":[{"code":0}]}`),
+		Time:         time.Date(2025, 3, 1, 0, 0, 0, 0, time.UTC),
+		Transactions: []store.Transaction{{Raw: []byte{1}}},
+	}}))
+	_, err = pool.Exec(ctx, `INSERT INTO transfers SELECT incarnation_id,block_month,height,0,n,'sender','recipient','coin',1,1
+ FROM blocks CROSS JOIN generate_series(1,$2::int) n WHERE incarnation_id=$1 AND height=4`, id, maxRows+1)
+	check(err)
+	_, err = pool.Exec(ctx, `INSERT INTO messages (incarnation_id,block_month,height,tx_index,message_index,type_url,contract_address)
+ SELECT incarnation_id,block_month,height,0,n,repeat('k',60000),'contract'
+ FROM blocks CROSS JOIN generate_series(1,10) n WHERE incarnation_id=$1 AND height=4`, id)
+	check(err)
+	for phase := 0; phase < 3; phase++ {
+		check(step(ctx, pool, id))
+		var delivered bool
+		var resume *progress
+		check(pool.QueryRow(ctx, "SELECT delivered @> 4::bigint,resume FROM readnode_graph WHERE incarnation_id=$1", id).Scan(&delivered, &resume))
+		if phase < 2 && (delivered || resume == nil || resume.Calls != (phase == 1) || resume.Height != 4) {
+			t.Fatalf("phase %d advanced prematurely or lost progress: %+v", phase, resume)
+		}
+		if phase == 2 && (!delivered || resume != nil) {
+			t.Fatalf("incomplete height after resume: %+v", resume)
+		}
+	}
+	counts := func(transfers, addresses, accounts, transactions int) {
+		t.Helper()
+		for label, want := range map[string]int{"TRANSFERRED": transfers, "ADDRESSES": addresses, "Account": accounts, "Tx": transactions} {
+			var got int
+			check(pool.QueryRow(ctx, "SELECT count(*) FROM "+pgx.Identifier{"pledge", label}.Sanitize()).Scan(&got))
+			if got != want {
+				t.Fatalf("%s count %d want %d", label, got, want)
+			}
+		}
+	}
+	counts(maxRows+7, 16, 6, 7)
+	check(db.Maintain(ctx, time.Date(2025, 4, 1, 0, 0, 0, 0, time.UTC), 1))
+	counts(maxRows+1, 10, 3, 1)
+	var retained string
+	check(pool.QueryRow(ctx, "SELECT delivered::text FROM readnode_graph WHERE incarnation_id=$1", id).Scan(&retained))
+	if retained != "{[4,5)}" {
+		t.Fatalf("unexpected retained coverage %s", retained)
+	}
+	_, err = pool.Exec(ctx, "UPDATE readnode_graph SET delivered='{}' WHERE incarnation_id=$1", id)
+	check(err)
+	check(step(ctx, pool, id))
+	check(db.Maintain(ctx, time.Date(2025, 5, 1, 0, 0, 0, 0, time.UTC), 1))
+	counts(0, 0, 0, 0)
+	if err := step(ctx, pool, id); !errors.Is(err, pgx.ErrNoRows) {
+		t.Fatalf("resumed an expired height: %v", err)
 	}
 }

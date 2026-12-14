@@ -63,3 +63,31 @@ func TestReadCapacity(t *testing.T) {
 		}
 	}
 }
+
+func TestSeparateCapacity(t *testing.T) {
+	for _, path := range []string{"/readyz", "/v1/a/1/transfer-totals", "/v1/a/1/contract-cohorts"} {
+		entered, release := make(chan struct{}), make(chan struct{})
+		handler := bounded(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if r.URL.Path == path {
+				select {
+				case <-entered:
+					t.Error("duplicate admitted")
+					return
+				default:
+					close(entered)
+				}
+				<-release
+			}
+		}))
+		go handler.ServeHTTP(httptest.NewRecorder(), httptest.NewRequest("GET", path, nil))
+		<-entered
+		for target, want := range map[string]int{path: 429, "/v1/lanes": 200, "/healthz": 200} {
+			w := httptest.NewRecorder()
+			handler.ServeHTTP(w, httptest.NewRequest("GET", target, nil))
+			if w.Code != want {
+				t.Errorf("%s: got %d", target, w.Code)
+			}
+		}
+		close(release)
+	}
+}

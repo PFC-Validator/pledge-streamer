@@ -22,6 +22,7 @@ import (
 	"github.com/PFC-Validator/pledge-streamer/graph"
 	"github.com/PFC-Validator/pledge-streamer/internal/archiveidentity"
 	"github.com/PFC-Validator/pledge-streamer/internal/ingest"
+	"github.com/PFC-Validator/pledge-streamer/internal/privatehttp"
 	"github.com/PFC-Validator/pledge-streamer/internal/store"
 	"golang.org/x/sync/errgroup"
 )
@@ -328,7 +329,7 @@ func (w *worker) serve(ctx context.Context) error {
 		w.rollupMetrics(out)
 		fmt.Fprintf(out, "archive_worker_tip %d\narchive_worker_saved %d\narchive_worker_lag %d\narchive_worker_errors_total %d\narchive_worker_capture_height %d\narchive_worker_fill_error %d\narchive_worker_healthy %d\n", w.tip.Load(), w.saved.Load(), max(0, w.tip.Load()-w.saved.Load()), w.failures.Load(), w.captures.Load(), bit(w.failedRanges.Load() > 0), bit(w.healthy(time.Now().Unix())))
 	})
-	srv := &http.Server{Addr: monitor, Handler: mux, ReadHeaderTimeout: 3 * time.Second, WriteTimeout: 5 * time.Second}
+	srv := &http.Server{Addr: monitor, Handler: privatehttp.Guard(monitor, mux), ReadHeaderTimeout: 3 * time.Second, WriteTimeout: 5 * time.Second}
 	stop := context.AfterFunc(ctx, func() { _ = srv.Close() })
 	defer stop()
 	if err := srv.ListenAndServe(); !errors.Is(err, http.ErrServerClosed) {

@@ -14,6 +14,7 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/PFC-Validator/pledge-streamer/internal/privatehttp"
 	"github.com/PFC-Validator/pledge-streamer/reader"
 	"golang.org/x/sync/errgroup"
 )
@@ -56,7 +57,7 @@ func run() error {
 		return err
 	}
 	defer ln.Close()
-	srv := http.Server{Handler: node.Handler(), ReadHeaderTimeout: 3 * time.Second, WriteTimeout: 15 * time.Second, IdleTimeout: 30 * time.Second}
+	srv := http.Server{Handler: privatehttp.Guard(ln.Addr().String(), node.Handler()), ReadHeaderTimeout: 3 * time.Second, WriteTimeout: 15 * time.Second, IdleTimeout: 30 * time.Second}
 	group.Go(func() error { return node.Follow(run, urls...) })
 	group.Go(func() error {
 		defer context.AfterFunc(run, func() { _ = srv.Close() })()

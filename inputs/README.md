@@ -27,6 +27,8 @@ Set `READNODE_QUERY_URL` only when using views. Use a dedicated login with schem
 
 Snapshots are keyed by input name. Each value has the feed envelope above. A view's data is the array of all rows, with the oldest timestamp and highest height in the envelope. A missing observation, empty view, stale source, future timestamp or height above the trigger makes the snapshot unavailable. Only the latest observation is cached. Historical processing must preserve its original inputs for replay. A wall-clock feed does not establish a price at an earlier block.
 
+Views may expose up to 128 scalar columns of text, varchar, bytea, boolean, integer, floating point, numeric, date, timestamp or UUID types. Cast complex values to bounded text in the view. The newest row must be at or before the trigger time.
+
 The provider permits 16 sources, 64 KiB per source payload, 128 rows per view and five seconds per poll. Configure polls from 1 to 3,600 seconds and maximum age from the polling interval to 86,400 seconds. Leave headroom for polling latency.
 
 ## Test

@@ -223,6 +223,9 @@ func (r *QueryResolver) lookupTx(ctx context.Context, a TransactionArgs, hash []
 	defer rows.Close()
 	page := &TransactionPage{Items: make([]*Transaction, 0, n)}
 	for rows.Next() {
+		if err := chargeRead(ctx, rows); err != nil {
+			return nil, err
+		}
 		if len(page.Items) == int(n) {
 			page.Next = *page.Items[n-1].Cursor
 			break
