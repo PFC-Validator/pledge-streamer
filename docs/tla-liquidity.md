@@ -123,3 +123,20 @@ BudgetWindow identifies the observed callback interval for each group. Use succe
 The gauge period and applied weights change independently. Compare PreviousGauge and Gauge as well as PreviousApplied and Applied. A distribution update suppresses the interval's weekly estimates, including a repeated application with identical endpoint weights. In the Phoenix replay the gauge had reached period 215 by height 24,185,523. All four staking contracts applied their new distributions at 24,185,524. The parser now includes asset/set_asset_reward_distribution. Use a fresh shadow replay for intervals indexed before this parser change. Rebuilding a report reads its already projected flows.
 
 Before switching any consumer, compare price assumptions, budgets and period boundaries against the published documents. This field has its own contract and does not automatically replace the published documents.
+
+### Rolling shadow baselines
+
+Run the two phases of `tla-baselines` sequentially with a fresh shared plan path.
+The Phoenix archive writer runs `-prepare -rpc URL -lcd URL -plan FILE` and the
+projection role runs `-lcd URL -plan FILE`. Both read their own DATABASE_URL.
+Use an archive-capable LCD and prevent overlapping runs. Each run handles the
+newest closed report still missing a 30 or 90 day reference. Repeat to drain
+older reports. Once regular checkpoints cover a window they take over naturally.
+
+The first phase searches by header time, never selecting a block after the
+target, and invokes archive fill for at most two individual blocks in Phoenix
+incarnation 1. The second rejects incomplete state or mismatched headers.
+The plan contains no credentials. Retries reuse already committed references
+within the report's two-hour lookback. Rebuilding a report does not advance
+the live cursor or imply continuous coverage of historical claims and flows.
+An asset absent from a historical registry remains a gap, never a zero.
