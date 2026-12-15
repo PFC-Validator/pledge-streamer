@@ -39,7 +39,7 @@
     {
       "ID": "pledgeway-rehearsal-1",
       "Name": "Pledge-2",
-      "Mode": "standby",
+      "Mode": "ibc-only",
       "Feed": "http://127.0.0.1:18914",
       "REST": "https://api.pledge-v2.pfc.zone",
       "Denom": "uluna",
@@ -156,5 +156,6 @@
         "channel": "channel-11873"
       }
     }
-  ]
+  ],
+  "Maintenance": "http://127.0.0.1:18917"
 }

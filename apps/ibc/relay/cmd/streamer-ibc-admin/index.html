@@ -23,7 +23,7 @@
           /></svg
         ><strong>Streamer</strong><span class="divider">/</span>IBC console
         <div class="spacer"></div>
-        <span id="updated"></span
+        <span id="access">Read only</span> <span id="updated"></span
         ><button
           id="refresh"
           aria-label="Refresh console"
@@ -34,14 +34,17 @@
       </div>
     </header>
     <main class="wrap">
+      <nav aria-label="Console sections" id="tabs"></nav>
       <div class="heading">
         <div>
-          <div class="eyebrow">INTERCHAIN OPERATIONS</div>
-          <h1 id="title">Network overview</h1>
+          <div class="eyebrow" id="dateline">INTERCHAIN OPERATIONS</div>
+          <h1 id="title">Interchain watch</h1>
         </div>
-        <button class="primary" id="open" disabled>＋ New connection</button>
+        <div class="controls">
+          <div id="group"></div>
+          <button class="primary" id="open" disabled>＋ New connection</button>
+        </div>
       </div>
-      <nav aria-label="Console sections" id="tabs"></nav>
       <div id="notice" role="status"></div>
       <section id="view"><p>Connecting to Streamer…</p></section>
       <footer>
@@ -49,7 +52,7 @@
         <a href="/metrics">Prometheus metrics ↗</a>
       </footer>
     </main>
-    <dialog id="panel">
+    <dialog id="panel" aria-label="Inspector">
       <button class="x" aria-label="Close" id="close">×</button>
       <section id="detail"></section>
     </dialog>

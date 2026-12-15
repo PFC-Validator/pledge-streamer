@@ -25,9 +25,10 @@ type network struct {
 	MaxFee                            uint64
 }
 type config struct {
-	Networks []network
-	Routes   []ibc.Route
-	Pairs    [][2]string
+	Maintenance string
+	Networks    []network
+	Routes      []ibc.Route
+	Pairs       [][2]string
 }
 type node struct {
 	Testnet                                                                         bool
@@ -51,7 +52,17 @@ type link struct {
 	Pending    []packet
 	Issues     []string
 }
+type maintenancePath struct {
+	Chain, Client, Peer, Channel, Address, Error, LastTx string
+	Checked, Expires, Refresh                            time.Time
+	Pending                                              int
+}
+type maintenance struct {
+	Live  bool
+	Paths map[string]maintenancePath
+}
 type fleet struct {
+	Maintenance *maintenance
 	At, Scanned time.Time
 	Nodes       []node
 	Links       []link
@@ -353,6 +364,12 @@ func (c config) observe(ctx context.Context) (fleet, map[string]ibc.Snapshot) {
 	byID := map[string]ibc.Snapshot{}
 	for i, n := range c.Networks {
 		byID[n.ID] = snaps[i]
+	}
+	if c.Maintenance != "" {
+		var m maintenance
+		if get(ctx, c.Maintenance+"/status", &m) == nil && len(m.Paths) <= 64 {
+			f.Maintenance = &m
+		}
 	}
 	return f, byID
 }
