@@ -111,6 +111,10 @@ func TestPinAndPagination(t *testing.T) {
 	}
 }
 func TestClaimAndRewards(t *testing.T) {
+	if f, e := parse([]byte(`[{"key":"action","value":"asset/set_asset_reward_distribution"}]`)); e != nil || f.Kind != "asset/set_asset_reward_distribution" {
+		t.Fatal(f, e)
+	}
+
 	raw := []byte(`[{"key":"action","value":"asset/claim_rewards"},{"key":"assets","value":"a,b"},{"key":"reward_amount","value":"123"},{"key":"user","value":"owner"}]`)
 	f, e := parse(raw)
 	if e != nil || f.Asset != "" || f.Wallet != "owner" || f.Claim != "123" {

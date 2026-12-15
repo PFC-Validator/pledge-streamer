@@ -42,35 +42,21 @@ func decimal(v *big.Rat) *string {
 	return &s
 }
 
-// Indicative two-sided spot valuation only. Never apply the LP formula
-// to an unpriced standalone token or infer its decimals from its symbol.
-func spot(p *Pool) (unit, usd *big.Rat) {
-	var pool struct {
-		Assets []struct {
-			Info struct {
-				Native struct{ Denom string } `json:"native_token"`
-			}
-			Amount string
-		}
-		Supply string `json:"total_share"`
+func stableUSD(p *Pool) *big.Rat {
+	pool, ok := pair(p)
+	if !ok {
+		return nil
 	}
-	if p.Pair == "" || json.Unmarshal(p.Reserves, &pool) != nil || len(pool.Assets) != 2 {
-		return
-	}
-	var luna, usdc *big.Rat
+	var luna, usd *big.Rat
 	for _, a := range pool.Assets {
-		n, e := number(a.Amount)
-		if e != nil || n.Sign() == 0 {
-			return nil, nil
-		}
-		switch a.Info.Native.Denom {
-		case "uluna":
+		switch a.id() {
+		case "native:uluna":
 			luna = amount(a.Amount)
-		case usdcInj:
-			usdc = amount(a.Amount)
+		case "native:" + usdcInj:
+			usd = amount(a.Amount)
 		}
 	}
-	return ratio(mul(luna, big.NewRat(2, 1)), amount(pool.Supply)), ratio(usdc, luna)
+	return ratio(usd, luna)
 }
 
 func weights(g *Group) map[string]*big.Rat {
@@ -128,22 +114,23 @@ func weekly(g *Group, callbacks []string, seconds int64) *big.Rat {
 }
 
 type poolReport struct {
+	PriceSource                                                    string
 	Total, Unattributed                                            string
 	Positions                                                      map[string]Position
 	ULunaPerUnit, Weight, EstimatedWeeklyLuna, EstimatedAPRPercent *string
 	EstimatedWeeklyLunaByWallet                                    map[string]string
 }
 
-func valuePool(p *Pool, w, budget *big.Rat) (poolReport, error) {
+func valuePool(p *Pool, q quote, w, budget *big.Rat) (poolReport, error) {
 	r, e := Reconcile(p)
 	if e != nil {
 		return poolReport{}, e
 	}
-	price, _ := spot(p)
+	price := q.price
 	reward := mul(w, budget)
 	total := amount(p.Total)
 	tvl := mul(price, total)
-	row := poolReport{Total: p.Total, Unattributed: r.Unattributed, Positions: r.Positions, Weight: decimal(w), ULunaPerUnit: decimal(price), EstimatedWeeklyLuna: decimal(reward),
+	row := poolReport{PriceSource: q.method, Total: p.Total, Unattributed: r.Unattributed, Positions: r.Positions, Weight: decimal(w), ULunaPerUnit: decimal(price), EstimatedWeeklyLuna: decimal(reward),
 		EstimatedAPRPercent: decimal(ratio(mul(reward, big.NewRat(365*100*1000000, 7)), tvl))}
 	if reward != nil && total.Sign() > 0 {
 		row.EstimatedWeeklyLunaByWallet = map[string]string{}

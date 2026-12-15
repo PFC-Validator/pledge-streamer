@@ -128,7 +128,7 @@ func parse(attrs []byte) (flow, error) {
 		if a := fields["assets"]; !repeated["assets"] && !strings.Contains(a, ",") && (strings.HasPrefix(a, "cw20:") || strings.HasPrefix(a, "native:")) {
 			f.Asset = a
 		}
-	case "asset/update_rewards", "asset/update_rewards_callback", "asset/set_reward_distribution", "asset/update_reward_distribution":
+	case "asset/update_rewards", "asset/update_rewards_callback", "asset/set_asset_reward_distribution", "asset/set_reward_distribution", "asset/update_reward_distribution":
 	// Preserve repeated reward attributes in their original units and order.
 	default:
 		return flow{}, nil

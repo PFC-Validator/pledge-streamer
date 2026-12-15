@@ -10,10 +10,9 @@ import (
 	"sort"
 	"time"
 
+	"github.com/PFC-Validator/pledge-streamer/internal/tla"
 	"github.com/jackc/pgx/v5"
 )
-
-const ReportVersion = 1
 
 type movement struct {
 	StartHeight               int64
@@ -23,11 +22,10 @@ type movement struct {
 	StartPositions            map[string]Position
 }
 
-func change(start, end *Pool, s Checkpoint) movement {
+func change(start, end *Pool, s Checkpoint, p0, p1 *big.Rat) movement {
 	before, after := amount(start.Total), amount(end.Total)
 	delta := new(big.Rat).Sub(after, before)
-	p0, _ := spot(start)
-	p1, _ := spot(end)
+
 	var repricing *big.Rat
 	if p0 != nil && p1 != nil {
 		repricing = mul(after, new(big.Rat).Sub(p1, p0))
@@ -86,7 +84,7 @@ func publish(ctx context.Context, conn *pgx.Conn, id, target int64) (int64, erro
  JOIN tla_shadow.checkpoints b ON b.incarnation=r.incarnation AND b.height=r.upper_height
  WHERE r.incarnation=$1 AND r.through_height=r.upper_height AND r.gap=''
  AND (r.upper_height=$3 OR ($3=0 AND NOT EXISTS (SELECT FROM tla_shadow.reports WHERE incarnation=$1 AND version=$2 AND height=r.upper_height)))
- ORDER BY r.lower_height LIMIT 1`, id, ReportVersion, target).Scan(&lo, &h, &from, &raw, &opening)
+ ORDER BY r.lower_height LIMIT 1`, id, tla.ReportVersion, target).Scan(&lo, &h, &from, &raw, &opening)
 		if errors.Is(err, pgx.ErrNoRows) {
 			return nil
 		}
@@ -109,7 +107,7 @@ func publish(ctx context.Context, conn *pgx.Conn, id, target int64) (int64, erro
 		if s.Height != h || !s.Time.After(from) {
 			return errors.New("invalid checkpoint interval")
 		}
-		out := report{Version: ReportVersion, Height: h, AfterHeight: lo, Hash: s.Hash, Time: s.Time, AfterTime: from, Gauge: s.Gauge, PreviousGauge: prior.Gauge, Model: "Two-sided LUNA reserve spot, USDC.inj at par. Interval callbacks at closing connector rates extrapolated to seven days. Gross annualized estimates, not realized returns.", Groups: map[string]laneReport{}, Gaps: append([]string{}, s.Gaps...)}
+		out := report{Version: tla.ReportVersion, Height: h, AfterHeight: lo, Hash: s.Hash, Time: s.Time, AfterTime: from, Gauge: s.Gauge, PreviousGauge: prior.Gauge, Model: "Closing reserve ratios and Creda supply indices. One quoted leg assumes equal reserve values. USDC.inj at par. Interval callbacks at closing connector rates extrapolated to seven days. Gross annualized estimates, not realized returns.", Groups: map[string]laneReport{}, Gaps: append([]string{}, s.Gaps...)}
 		err = tx.QueryRow(ctx, `SELECT coalesce(jsonb_agg(jsonb_build_object('height',height,'time',observed_at,'tx',encode(tx_hash,'hex'),'index',event_index,'group',lane,'asset',asset,'wallet',wallet,'kind',kind,'units',lp::text,'shares',shares::text,'claimed',claimed::text,'attributes',attributes) ORDER BY height,tx_index,event_index),'[]') FROM tla_shadow.flows WHERE incarnation=$1 AND height>$2 AND height<=$3`, id, lo, h).Scan(&out.Flows)
 		if err != nil {
 			return err
@@ -141,7 +139,13 @@ func publish(ctx context.Context, conn *pgx.Conn, id, target int64) (int64, erro
 			}
 			baselines[key] = prev
 		}
+		book := markets(s)
+		earlier := map[string]prices{}
+		for key, prev := range baselines {
+			earlier[key] = markets(prev)
+		}
 		callbacks := map[string][]string{}
+		applied := map[string]bool{}
 		var flows []struct {
 			Group, Kind string
 			Attributes  []struct{ Key, Value string }
@@ -150,6 +154,10 @@ func publish(ctx context.Context, conn *pgx.Conn, id, target int64) (int64, erro
 			return err
 		}
 		for _, f := range flows {
+			switch f.Kind {
+			case "asset/set_asset_reward_distribution", "asset/set_reward_distribution", "asset/update_reward_distribution":
+				applied[f.Group] = true
+			}
 			if f.Kind != "asset/update_rewards_callback" {
 				continue
 			}
@@ -168,7 +176,7 @@ func publish(ctx context.Context, conn *pgx.Conn, id, target int64) (int64, erro
 			g := s.Groups[name]
 			w := weights(g)
 			oldWeights := prior.Groups[name].Distribution
-			changed := !bytes.Equal(oldWeights, g.Distribution)
+			changed := applied[name] || !bytes.Equal(oldWeights, g.Distribution)
 			budget := weekly(g, callbacks[name], int64(s.Time.Sub(from).Seconds()))
 			if changed {
 				budget = nil
@@ -182,14 +190,14 @@ func publish(ctx context.Context, conn *pgx.Conn, id, target int64) (int64, erro
 			}
 			lane := laneReport{Applied: g.Distribution, PreviousApplied: oldWeights, DistributionChanged: changed, CallbackCount: len(callbacks[name]), EstimatedWeeklyLuna: decimal(budget), Pools: map[string]poolReport{}, Movement: map[string]map[string]movement{}}
 			for asset, p := range g.Pools {
-				row, e := valuePool(p, w[asset], budget)
+				quote := book.unit(asset, p)
+				row, e := valuePool(p, quote, w[asset], budget)
 				if e != nil {
 					return e
 				}
 				lane.Pools[asset] = row
 				if name == "stable" && asset == stableAnchor {
-					_, usd := spot(p)
-					out.LunaUSD = decimal(usd)
+					out.LunaUSD = decimal(stableUSD(p))
 				}
 				for key, prev := range baselines {
 					old := prev.Groups[name].Pools[asset]
@@ -200,7 +208,7 @@ func publish(ctx context.Context, conn *pgx.Conn, id, target int64) (int64, erro
 					if lane.Movement[key] == nil {
 						lane.Movement[key] = map[string]movement{}
 					}
-					lane.Movement[key][asset] = change(old, p, prev)
+					lane.Movement[key][asset] = change(old, p, prev, earlier[key].unit(asset, old).price, quote.price)
 				}
 			}
 			out.Groups[name] = lane
@@ -209,7 +217,7 @@ func publish(ctx context.Context, conn *pgx.Conn, id, target int64) (int64, erro
 			out.Gaps = append(out.Gaps, "stable anchor unavailable")
 		}
 		sort.Strings(out.Gaps)
-		_, err = tx.Exec(ctx, "INSERT INTO tla_shadow.reports(incarnation,version,height,report) VALUES($1,$2,$3,$4) ON CONFLICT (incarnation,version,height) DO UPDATE SET report=excluded.report", id, ReportVersion, h, out)
+		_, err = tx.Exec(ctx, "INSERT INTO tla_shadow.reports(incarnation,version,height,report) VALUES($1,$2,$3,$4) ON CONFLICT (incarnation,version,height) DO UPDATE SET report=excluded.report", id, tla.ReportVersion, h, out)
 		return err
 	})
 	return h, err

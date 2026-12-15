@@ -5,7 +5,7 @@ import (
 	"errors"
 	"time"
 
-	"github.com/PFC-Validator/pledge-streamer/internal/tla/checkpoint"
+	"github.com/PFC-Validator/pledge-streamer/internal/tla"
 	"github.com/jackc/pgx/v5"
 )
 
@@ -22,7 +22,7 @@ func (r *QueryResolver) TlaLiquidityShadow(ctx context.Context, args struct{ Hei
 	defer cancel()
 	var payload string
 	err := readOne(ctx, r.db, `SELECT report::text FROM tla_shadow.reports
- WHERE incarnation=$1 AND version=$2 AND ($3::bigint IS NULL OR height=$3) ORDER BY height DESC LIMIT 1`, r.id, checkpoint.ReportVersion, args.Height).Scan(queryRow{ctx, []any{&payload}})
+ WHERE incarnation=$1 AND version=$2 AND ($3::bigint IS NULL OR height=$3) ORDER BY height DESC LIMIT 1`, r.id, tla.ReportVersion, args.Height).Scan(queryRow{ctx, []any{&payload}})
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil, nil
 	}
