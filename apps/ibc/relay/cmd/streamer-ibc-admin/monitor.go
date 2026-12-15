@@ -157,6 +157,7 @@ func pollNode(ctx context.Context, n network) (node, ibc.Snapshot) {
 	}
 	if n.Mode == "ibc-only" || n.Mode == "proof-only" {
 		var st struct {
+			Provider  string    `json:"provider"`
 			ProofOnly bool      `json:"proof_only"`
 			ID        string    `json:"chain_id"`
 			H         int64     `json:"verified_height"`
@@ -170,6 +171,9 @@ func pollNode(ctx context.Context, n network) (node, ibc.Snapshot) {
 		if get(ctx, n.Feed+"/status", &st) != nil || st.ID != n.ID || st.ProofOnly != (n.Mode == "proof-only") || st.H < x.Height || st.Proof < 1 || st.Proof >= st.H || st.H-st.Proof > 11 || time.Since(st.Time) > time.Minute || time.Until(st.Time) > 10*time.Second {
 			x.Problem = "Proof unavailable or stale"
 		} else {
+			if n.Testnet && n.ID == ibc.Pledge2Chain && st.Provider == "embedded" && n.Mode == "ibc-only" {
+				x.Mode = "embedded"
+			}
 			if st.ProofOnly {
 				x.Last = st.Time.UnixMilli()
 			}

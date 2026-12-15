@@ -184,3 +184,25 @@ func TestPacketEvidenceAndTimeout(t *testing.T) {
 		t.Fatal("expired client accepted")
 	}
 }
+
+func TestEmbeddedModeRequiresFreshReaderEvidence(t *testing.T) {
+	const chain = "pledgeway-rehearsal-1"
+	for _, tc := range []struct {
+		provider string
+		age      time.Duration
+		want     string
+	}{{"embedded", 0, "embedded"}, {"remote", 0, "ibc-only"}, {"embedded", time.Hour, "ibc-only"}} {
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if r.URL.Path == "/status" {
+				json.NewEncoder(w).Encode(map[string]any{"provider": tc.provider, "chain_id": chain, "verified_height": 123, "verified_store_height": 122, "block_time": time.Now().Add(-tc.age)})
+				return
+			}
+			json.NewEncoder(w).Encode(map[string]any{"chain_id": chain, "blocks": []map[string]int64{{"height": 122, "seen_ms": time.Now().UnixMilli()}}})
+		}))
+		n, _ := pollNode(t.Context(), network{ID: chain, Testnet: true, Mode: "ibc-only", Feed: srv.URL})
+		srv.Close()
+		if n.Mode != tc.want || (n.Problem != "") != (tc.age != 0) {
+			t.Fatal(n)
+		}
+	}
+}
