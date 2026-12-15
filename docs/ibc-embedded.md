@@ -20,6 +20,8 @@ Provider and Osmosis default to the checkpoints in `apps/ibc/native/profile.go`.
 
 Use the block hash in uppercase hex, distinct from the app hash. While waiting for missing metadata the host rechecks this directory every three seconds. A malformed pin or conflicting header stops startup. Mount the whole directory for ConfigMap updates. Once the listener opens, restart the reader and worker together for any new pin.
 
+On pruned Provider and Osmosis readers set `PLEDGE_IBC_ANCHOR_DIR` to an absolute writable directory on persistent node storage before pruning reaches the pin. The reader keeps the exact original signed header plus a continuity witness refreshed every five minutes. Restart checks the node public key, genesis fingerprint, configured checkpoint and a matching locally retained block. If the witness or identity is lost, mount a new independently verified retained checkpoint on reader and worker. Only the pinned header is cached. Client updates still require historical validator sets. Keep enough history for the daily refresh interval plus downtime.
+
 Use a separate CA per chain. Mount `ca.crt`, `tls.crt` and `tls.key` at `/run/native` on each reader and at the corresponding worker client path. The client DNS SAN is `testnet-relay`. Limit TCP 8875 ingress to the worker and preflight job. Leaf certificates reload on fresh connections. Restart both workloads after CA rotation.
 
 ## Staged cutover

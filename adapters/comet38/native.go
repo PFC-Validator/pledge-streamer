@@ -9,6 +9,8 @@ import (
 	"io"
 	"log"
 	"net/http"
+	"os"
+	"path/filepath"
 	"time"
 
 	"github.com/PFC-Validator/pledge-streamer/apps/ibc"
@@ -47,6 +49,12 @@ func serveNative(ctx context.Context, env *core.Environment, chain, dir string) 
 	// witnessed, retained checkpoint without interrupting consensus startup.
 	var p native.Profile
 	var warned int64
+	var pin *retainedPin
+	var file string
+	anchorDir := os.Getenv("PLEDGE_IBC_ANCHOR_DIR")
+	if anchorDir != "" && !filepath.IsAbs(anchorDir) {
+		return errors.New("absolute anchor directory required")
+	}
 	for {
 		profile, err := native.Pinned(chain)
 		if err != nil {
@@ -65,10 +73,28 @@ func serveNative(ctx context.Context, env *core.Environment, chain, dir string) 
 				return errors.New("wrong chain or voting peer")
 			}
 			anchor := env.BlockStore.LoadBlockMeta(p.Height)
-			if anchor != nil {
-				if anchor.Header.ChainID != p.Chain || anchor.Header.Height != p.Height || anchor.BlockID.Hash.String() != p.Hash {
-					return errors.New("wrong embedded chain checkpoint")
+			if anchor != nil && (anchor.Header.ChainID != p.Chain || anchor.Header.Height != p.Height || anchor.BlockID.Hash.String() != p.Hash) {
+				return errors.New("wrong embedded chain checkpoint")
+			}
+			if anchorDir != "" && chain != ibc.Pledge2Chain {
+				file = filepath.Join(anchorDir, chain+"-"+p.Hash+".json")
+				// State sync may skip the original header. Never invent a receipt.
+				_, statErr := os.Stat(file)
+				if anchor != nil || statErr == nil {
+					pin, err = loadPin(file, env, p, anchor != nil)
+					if err != nil {
+						return err
+					}
+					if err = pin.persist(file, env); err != nil {
+						return err
+					}
+					break
 				}
+				if !os.IsNotExist(statErr) {
+					return statErr
+				}
+			}
+			if anchor != nil {
 				break
 			}
 			if chain == ibc.Pledge2Chain {
@@ -89,20 +115,41 @@ func serveNative(ctx context.Context, env *core.Environment, chain, dir string) 
 	if err != nil {
 		return err
 	}
-	srv := &http.Server{Addr: ":" + native.Port, TLSConfig: tls, Handler: nativeHandler(env, p.Prefix), ReadHeaderTimeout: 3 * time.Second, ReadTimeout: 5 * time.Second, WriteTimeout: 32 * time.Second, IdleTimeout: time.Minute}
+	var header []byte
+	if pin != nil {
+		header, err = cjson.Marshal(pin.Signed)
+		if err != nil {
+			return err
+		}
+	}
+	srv := &http.Server{Addr: ":" + native.Port, TLSConfig: tls, Handler: nativeHandler(env, p, header), ReadHeaderTimeout: 3 * time.Second, ReadTimeout: 5 * time.Second, WriteTimeout: 32 * time.Second, IdleTimeout: time.Minute}
 	stop := context.AfterFunc(ctx, func() { srv.Close() })
 	defer stop()
-	err = srv.ListenAndServeTLS("", "")
+	var done chan error
+	if pin != nil {
+		var cancel context.CancelFunc
+		ctx, cancel = context.WithCancel(ctx)
+		defer cancel()
+		done = make(chan error, 1)
+		go func() { err := pin.maintain(ctx, file, env); done <- err; srv.Close() }()
+		err = srv.ListenAndServeTLS("", "")
+		cancel()
+		if persistErr := <-done; persistErr != nil {
+			return persistErr
+		}
+	} else {
+		err = srv.ListenAndServeTLS("", "")
+	}
 	if errors.Is(err, http.ErrServerClosed) {
 		return nil
 	}
 	return err
 }
 
-func nativeHandler(env *core.Environment, prefix string) http.Handler {
+func nativeHandler(env *core.Environment, p native.Profile, header []byte) http.Handler {
 	mux := http.NewServeMux()
 	limit := make(chan struct{}, 8)
-	mux.HandleFunc("POST "+prefix+"{op}", func(w http.ResponseWriter, r *http.Request) {
+	mux.HandleFunc("POST "+p.Prefix+"{op}", func(w http.ResponseWriter, r *http.Request) {
 		select {
 		case limit <- struct{}{}:
 			defer func() { <-limit }()
@@ -115,6 +162,11 @@ func nativeHandler(env *core.Environment, prefix string) http.Handler {
 		dec.DisallowUnknownFields()
 		if dec.Decode(&q) != nil || dec.Decode(new(any)) != io.EOF || q.Height < 0 || len(q.Data) > relayRequestLimit || r.Header.Get("Origin") != "" {
 			http.Error(w, "invalid request", 400)
+			return
+		}
+		if len(header) > 0 && q.Height == p.Height && r.PathValue("op") == "header" {
+			w.Header().Set("Content-Type", "application/json")
+			w.Write(header)
 			return
 		}
 		ctx, cancel := context.WithTimeout(r.Context(), 27*time.Second)
