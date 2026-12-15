@@ -41,6 +41,10 @@ To follow a chain such as the Cosmos Hub testnet (`provider`) while the channel 
 
 This mode observes heights only. It cannot create a client, reserve an identifier, sign, or move tokens. When both channel ends are open, replace the empty route list with the confirmed chain, port and channel pairing for ICS-20 transfer, then remove `await_channel` and restart. Verify `verified_paths` before relying on the packet feed. Use a separate execution worker for any packet delivery. The channel counter is a point-in-time observation and must never be used to infer a route.
 
+## Proof-only sampling
+
+When a provider discards finalized transaction results, set `ibc_only.proof_only` to `true` and use a separate checkpoint file. This opt-in mode verifies signed headers and periodically checks configured channel paths or the allocation counter. It can jump between verified headers and has no packet event cursor. The observations endpoint is unavailable and the status field `proof_only` is true. Readiness covers header freshness and store checks only. Switching a checkpoint between sampling and continuous observation is rejected. Ordinary observation still requires transaction results and processes every height.
+
 ## Operations
 
 Inspect `GET /status` for verified height, store proof height, provider, P2P counts, fallbacks, failed checks and proof counters. Counters start again on restart. `GET /readyz` returns 204 when all paths have recent proofs and the verified header is fresh. `GET /ibc/observations` returns the bounded packet and block feed. Use `-ready-url http://127.0.0.1:8871/readyz` for a local process probe.

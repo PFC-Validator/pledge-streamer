@@ -61,6 +61,8 @@ Operators install up to eight modules via absolute file paths and SHA-256 digest
 
 ## Observe IBC transfers
 
+Use the [private IBC operator console](docs/ibc-admin.md) to monitor multiple Streamers, compare both ends of a path and review recovery requests.
+
 The [IBC-only reader](docs/ibc-only.md) follows CometBFT blocks and verifies transfer proofs without running a full chain application.
 
 The optional [IBC app](docs/ibc.md) tracks transfer sends, receipts, acknowledgements and timeouts on the committed feed. Compare both ends of a channel to measure delivery and model alternative timing without signing. The [per-chain relay worker](docs/ibc-relay.md) verifies proofs, updates clients and supports locally signed delivery, acknowledgement and timeout transactions.

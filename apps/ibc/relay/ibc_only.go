@@ -34,6 +34,7 @@ import (
 // IBCOnly is a verified, read-only Source for a relay. There is no ABCI
 // application or signing key here. Genesis and validator state stay remote.
 type IBCOnly struct {
+	ProofOnly    bool     `json:"proof_only,omitempty"`
 	AwaitChannel bool     `json:"await_channel,omitempty"`
 	Providers    []string `json:"providers"`
 	BlockPeers   []string `json:"block_peers"`
@@ -88,6 +89,7 @@ func (c Config) validateOnly(live bool) error {
 }
 
 type onlyStatus struct {
+	ProofOnly   bool      `json:"proof_only,omitempty"`
 	Sequence    *uint64   `json:"next_channel_sequence,omitempty"`
 	Chain       string    `json:"chain_id"`
 	Height      int64     `json:"verified_height"`
@@ -107,10 +109,11 @@ type onlyStatus struct {
 	Broadcast   bool      `json:"broadcast"`
 }
 type checkpointOnly struct {
-	Chain    string
-	Pin      string
-	Header   cm.SignedHeader
-	Snapshot ibc.Snapshot
+	ProofOnly bool `json:"proof_only,omitempty"`
+	Chain     string
+	Pin       string
+	Header    cm.SignedHeader
+	Snapshot  ibc.Snapshot
 }
 type checkedBlock struct {
 	header     cm.SignedHeader
@@ -134,7 +137,7 @@ func (o *onlyReader) ready() bool {
 }
 func (o *onlyReader) state() onlyStatus { o.mu.RLock(); defer o.mu.RUnlock(); return o.status }
 func (o *onlyReader) snapshot(context.Context) (ibc.Snapshot, error) {
-	if !o.ready() {
+	if o.cfg.IBCOnly.ProofOnly || !o.ready() {
 		return ibc.Snapshot{}, errors.New("verified source not ready")
 	}
 	return o.observer.Snapshot(), nil
@@ -150,18 +153,20 @@ func (o *onlyReader) restore() error {
 		return e
 	}
 	var x checkpointOnly
-	if cjson.Unmarshal(raw, &x) != nil || x.Chain != o.cfg.Chain || x.Pin != cfg.Hash || x.Header.Header == nil || x.Header.Commit == nil || x.Header.ValidateBasic(x.Chain) != nil || x.Header.Height < cfg.Height || x.Header.Height == cfg.Height && !strings.EqualFold(x.Header.Header.Hash().String(), cfg.Hash) {
+	if cjson.Unmarshal(raw, &x) != nil || x.ProofOnly != cfg.ProofOnly || x.Chain != o.cfg.Chain || x.Pin != cfg.Hash || x.Header.Header == nil || x.Header.Commit == nil || x.Header.ValidateBasic(x.Chain) != nil || x.Header.Height < cfg.Height || x.Header.Height == cfg.Height && !strings.EqualFold(x.Header.Header.Hash().String(), cfg.Hash) {
 		return errors.New("invalid IBC-only checkpoint")
 	}
-	if e = o.observer.Restore(x.Snapshot, x.Header.Height-1); e != nil {
-		return e
+	if !cfg.ProofOnly {
+		if e = o.observer.Restore(x.Snapshot, x.Header.Height-1); e != nil {
+			return e
+		}
 	}
 	o.last = &checkedBlock{header: x.Header}
 	return nil
 }
 func (o *onlyReader) save(h cm.SignedHeader) error {
 	cfg := o.cfg.IBCOnly
-	b, e := cjson.Marshal(checkpointOnly{o.cfg.Chain, cfg.Hash, h, o.observer.Snapshot()})
+	b, e := cjson.Marshal(checkpointOnly{cfg.ProofOnly, o.cfg.Chain, cfg.Hash, h, o.observer.Snapshot()})
 	if e != nil {
 		return e
 	}
@@ -330,9 +335,9 @@ func (o *onlyReader) step(ctx context.Context, index int, block blockHint) error
 		}
 		target = &block.block.Height
 	}
-	// Bootstrap from the pin to a recent verified tip. After that, read every
-	// height in order, including missed blocks on restart. Never skip a gap.
-	if o.last != nil {
+	// Packet observers must read every height, including after restarts.
+	// A proof-only reader has no event cursor and may verify a newer header directly.
+	if o.last != nil && !o.cfg.IBCOnly.ProofOnly {
 		target = &next
 	}
 	tip, e := o.checked(ctx, n, target, prev, now)
@@ -365,23 +370,27 @@ func (o *onlyReader) step(ctx context.Context, index int, block blockHint) error
 		status.ProofHeight = h
 		status.Paths = len(o.cfg.Routes)
 	}
-	res, e := n.BlockResults(ctx, &h)
-	if e != nil {
-		return fmt.Errorf("results: %w", e)
+	var ok, bad int64
+	status.ProofOnly = o.cfg.IBCOnly.ProofOnly
+	if !status.ProofOnly {
+		res, e := n.BlockResults(ctx, &h)
+		if e != nil {
+			return fmt.Errorf("results: %w", e)
+		}
+		if e = checkResults(res, tip.header); e != nil {
+			return e
+		}
+		raw, e := cjson.Marshal(res)
+		if e != nil {
+			return e
+		}
+		o.observer.Observe(o.cfg.Chain, h, "rpc", tip.header.Time, raw)
+		snap := o.observer.Snapshot()
+		if len(snap.Blocks) == 0 || snap.Blocks[len(snap.Blocks)-1].Height != h {
+			return errors.New("invalid result feed")
+		}
+		ok, bad = o.packetProofs(ctx, s, res)
 	}
-	if e = checkResults(res, tip.header); e != nil {
-		return e
-	}
-	raw, e := cjson.Marshal(res)
-	if e != nil {
-		return e
-	}
-	o.observer.Observe(o.cfg.Chain, h, "rpc", tip.header.Time, raw)
-	snap := o.observer.Snapshot()
-	if len(snap.Blocks) == 0 || snap.Blocks[len(snap.Blocks)-1].Height != h {
-		return errors.New("invalid result feed")
-	}
-	ok, bad := o.packetProofs(ctx, s, res)
 	if e = o.save(tip.header); e != nil {
 		return fmt.Errorf("checkpoint: %w", e)
 	}
@@ -404,7 +413,15 @@ func (o *onlyReader) step(ctx context.Context, index int, block blockHint) error
 	o.status = status
 	o.active = index
 	o.history[status.Height] = tip
-	delete(o.history, status.Height-ibc.MaxBlocks)
+	if status.ProofOnly {
+		for n := range o.history {
+			if n < status.Height-ibc.MaxBlocks {
+				delete(o.history, n)
+			}
+		}
+	} else {
+		delete(o.history, status.Height-ibc.MaxBlocks)
+	}
 	o.mu.Unlock()
 	if status.ProofHeight == h || ok+bad > 0 || status.P2P == 1 && matched {
 		slog.Info("verified IBC-only block", "chain", status.Chain, "height", status.Height, "store_height", status.ProofHeight, "p2p_blocks", status.P2P, "packets", ok, "unproven", bad)
