@@ -283,7 +283,7 @@ func (i indexed) BlockResults(ctx context.Context, height *int64) (*core.ResultB
 
 func (n *node) find(ctx context.Context, hint ibc.Event) (indexed, ibc.Event, error) {
 	if n.embedded != nil {
-		ev, err := n.embedded.Find(hint)
+		ev, err := n.embedded.FindCommitted(ctx, hint)
 		return indexed{node: n}, ev, err
 	}
 	key, value := "packet_src_channel", hint.Src.Channel
@@ -333,6 +333,9 @@ func (d *fleet) handle(ctx context.Context, ev ibc.Event) error {
 		actor, peer, local, remote, kind = a, b, ev.Src, ev.Dst, "ack"
 	}
 	source, ev, e := peer.find(ctx, ev)
+	if errors.Is(e, relay.ErrWait) {
+		return nil
+	}
 	if e != nil {
 		return e
 	}
