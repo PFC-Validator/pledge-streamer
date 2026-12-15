@@ -195,6 +195,12 @@ func validate(c config) error {
 	if len(c.Networks) < 2 || len(c.Networks) > 32 || len(c.Routes) > 32 {
 		return bad
 	}
+	if c.Maintenance != "" {
+		u, e := url.Parse(c.Maintenance)
+		if e != nil || !local(u.Host) || u.Scheme != "http" || c.Maintenance != "http://"+u.Host {
+			return bad
+		}
+	}
 	ids := map[string]bool{}
 	sockets := map[string]bool{}
 	for _, n := range c.Networks {
@@ -205,7 +211,7 @@ func validate(c config) error {
 		if _, e := ibc.NewUnpaired(n.ID); e != nil {
 			return bad
 		}
-		if n.Mode != "observer" && n.Mode != "ibc-only" && n.Mode != "standby" && n.Mode != "proof-only" || (n.Mode == "standby") != (n.ID == ibc.Pledge2Chain) {
+		if n.Mode != "observer" && n.Mode != "ibc-only" && n.Mode != "standby" && n.Mode != "proof-only" || n.Mode == "standby" && n.ID != ibc.Pledge2Chain || n.ID == ibc.Pledge2Chain && (!n.Testnet || n.Mode != "standby" && n.Mode != "ibc-only") {
 			return bad
 		}
 		if n.REST != "" {

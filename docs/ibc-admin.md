@@ -58,3 +58,41 @@ All calls are JSON POST requests over the configured Unix socket. See [requests.
 3. `/v1/ibc/status` reconciles the same ID without resending. Confirmation requires one or more 64-digit hex transaction IDs in `Hashes`. Check inclusion, result codes and the final state on-chain in the adapter. A hash or a successful CheckTx alone does not establish success.
 
 An ambiguous dispatch remains in Reconciling until the operator requests status. Do not start another handshake to resolve an ambiguous request. Inspect both sides and the adapter journals first. The UI records adapter reports. It does not independently prove transaction inclusion.
+
+## Pledge-2 testnet rehearsal
+
+The sample console watches the two ICS-20 paths verified on 14 December 2026. The console has no signer. Each path passed a 1,000 uluna transfer from Pledge-2 and a return of the full voucher. Check the fork and the clients again before reuse.
+
+| Pledge-2 client / connection / channel | Peer | Peer client / connection / channel |
+| --- | --- | --- |
+| 07-tendermint-439 / connection-452 / channel-632 | provider | 07-tendermint-481 / connection-331 / channel-614 |
+| 07-tendermint-440 / connection-453 / channel-633 | osmo-test-5 | 07-tendermint-5303 / connection-4634 / channel-11873 |
+
+The separate `streamer-ibc-testnet` command is a one-shot integration exercise. It reads signed headers, account state, transaction results and ICS-23 proofs via the pinned testnet Comet RPCs. A new journal starts a **new** client and channel handshake. Do not use an empty directory to manage the existing paths. It has no background refresh or automatic timeout recovery. The client tracking Osmosis has a three-day trusting period. The other three have fourteen days. Independently verify new trusted checkpoints when the compiled pins expire or become unavailable.
+
+From `apps/ibc/relay`, use a private directory with `wallets.json` keyed by consensus chain ID (`pledgeway-rehearsal-1`, `provider`, `osmo-test-5`). Each entry needs `Address` and `PublicKey` (hex compressed secp256k1). Keep keys in dedicated external signers. Only public account information belongs in the file.
+
+```sh
+go run ./cmd/streamer-ibc-testnet -home "$HOME/.streamer/testnets" -peer provider -through roundtrip
+```
+
+The default simulates the first unfinished step. Select `clients`, `connection`, `channel` or `roundtrip` with `-through`. To execute an authorized rehearsal, add `-broadcast` and `-signer` with the absolute executable path. The signer consumes a protobuf SignDoc on stdin and returns a raw 64-byte signature on stdout. Independently enforce chain IDs, message types, recipient wallets, the 1,000-unit transfer limit and fee ceilings in the signer.
+
+Retain the entire home directory across runs. The command locks the directory across both paths, records each signed hash before dispatch and resumes by checking that hash. After rejection or failed delivery, reconcile the hash, sequence and timeout on chain before archiving the failed step separately. Never discard an ambiguous receipt. After a transfer timeout, check receipts and commitments and relay the appropriate acknowledgement or timeout before further tests.
+
+## Continuous testnet service
+
+The sample profile reads the maintenance endpoint on loopback port 18917. Forward it to the worker's loopback port 8874. The three test observers are in the same process. Map local ports 18914, 18915 and 18916 to the worker's 8873 (Pledge-2), 8871 (Provider) and 8872 (Osmosis). The console has no signing keys. Its operator-request controls are independent of automatic relaying.
+
+The overview separates two signals. **Channels** checks both on-chain clients through REST. **Auto relay** checks the worker's latest maintenance result for each direction, including the last successful update hash. A route can have two active clients while the worker needs fee funding or its reader has stopped. Open a route for the evidence on each end. Missing, partial and stale scans must be investigated before interpreting the pending count.
+
+### Service boundaries
+
+Build `./cmd/streamer-testnetd` from the relay module. Its Dockerfile expects the statically linked Linux binary named `testnetd` as build context. The image serves two roles.
+
+- Run one `-signer <chain-id>` process for each testnet with its own empty, persistent, writable `/key` directory and a shared private Unix socket directory mounted at `/run/relay`. An empty key directory creates a new fee address. Store these volumes securely. Each signer restricts its chain, fee, gas, client IDs, channel pairs and message types. The allowed actions are update, receive, acknowledgement and timeout. There is no bank send or IBC transfer authority.
+- Run one worker with `-config <file>`. Its configuration is a JSON array of three IBC-only reader profiles with distinct local listeners and persistent checkpoints. Omit routes and let the service select its fixed testnet pairs. The Pledge-2 checkpoint must match the active rehearsal. Osmosis uses proof-only mode. Add `-broadcast` and mount the socket directory read-only for live testnet use. Keep signer volumes out of the worker. Use one replica with a recreate rollout to serialize transactions and preserve the journals.
+
+Verified block callbacks wake packet handling in-process. The light readers use Comet RPCs for state witnesses, indexed packet data, simulation, submission and transaction confirmation. The Osmosis provider prunes block results, so its verified headers trigger a check of outstanding commitments. A separate reconciliation loop retries interrupted work and checks the six client deadlines. The worker attempts the first refresh on startup when it has no receipt for that client, then refreshes after one third of the trusting period or one day, whichever comes first. Expired or frozen clients require operator intervention.
+
+A successful initial update does not guarantee future fee coverage. Replenish each test wallet independently and monitor the last confirmed transaction. Recovery looks through at most 1,000 indexed transactions per channel and the first commitment query page. Larger backlogs and missing event history may need manual recovery. An external relayer can win a packet race on a shared channel. Confirm the signer of each packet transaction before attributing delivery to this worker.

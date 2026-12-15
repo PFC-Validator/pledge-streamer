@@ -62,6 +62,10 @@ func (c Config) Validate() error {
 	if !ok {
 		return errors.New("unsupported destination chain")
 	}
+	return c.validateNetwork(n)
+}
+
+func (c Config) validateNetwork(n network) error {
 	prefix, addr, err := bech32.DecodeAndConvert(c.Address)
 	if err != nil || prefix != n.prefix || len(addr) != 20 {
 		return errors.New("invalid relayer address or prefix")
@@ -164,8 +168,14 @@ func simulate(ctx context.Context, rpc RPC, raw *txtypes.TxRaw, msgs []*codec.An
 	last := resp.Result.MsgResponses[i]
 	// All three IBC channel response messages have Result as field 1.
 	var response channel.MsgRecvPacketResponse
-	if last == nil || last.TypeUrl != msgs[i].TypeUrl+"Response" || response.Unmarshal(last.Value) != nil || response.Result != channel.SUCCESS {
-		return 0, errors.New("packet simulation did not succeed (possibly already relayed)")
+	if last == nil || last.TypeUrl != msgs[i].TypeUrl+"Response" {
+		return 0, errors.New("unexpected transaction response")
+	}
+	switch msgs[i].TypeUrl {
+	case "/ibc.core.channel.v1.MsgRecvPacket", "/ibc.core.channel.v1.MsgAcknowledgement", "/ibc.core.channel.v1.MsgTimeout":
+		if response.Unmarshal(last.Value) != nil || response.Result != channel.SUCCESS {
+			return 0, errors.New("packet simulation did not succeed (possibly already relayed)")
+		}
 	}
 	return resp.GasInfo.GasUsed, nil
 }
@@ -186,6 +196,10 @@ func SubmitReserved(ctx context.Context, rpc RPC, cfg Config, msgs []sdk.Msg, re
 	if err != nil {
 		return out, err
 	}
+	return submitPacked(ctx, rpc, cfg, networks[cfg.ChainID], packed, reserve, nil)
+}
+
+func submitPacked(ctx context.Context, rpc RPC, cfg Config, n network, packed []*codec.Any, reserve func(Result) error, record func(Result) error) (out Result, err error) {
 	status, err := rpc.Status(ctx)
 	if err != nil {
 		return out, err
@@ -198,7 +212,6 @@ func SubmitReserved(ctx context.Context, rpc RPC, cfg Config, msgs []sdk.Msg, re
 	if err = query(ctx, rpc, accountPath, &auth.QueryAccountInfoRequest{Address: cfg.Address}, &a); err != nil {
 		return out, err
 	}
-	n := networks[cfg.ChainID]
 	pk, key, err := n.publicKey(cfg, a.Info)
 	if err != nil {
 		return out, err
@@ -221,6 +234,11 @@ func SubmitReserved(ctx context.Context, rpc RPC, cfg Config, msgs []sdk.Msg, re
 		return out, errors.New("simulated gas exceeds limit")
 	}
 	out.GasLimit = (out.GasUsed*5 + 3) / 4
+	// Rehearsal nodes can understate gas for account initialization and store writes.
+	// Keep both ceilings and the exact-fee simulation, including for new accounts.
+	if record != nil {
+		out.GasLimit = testGasLimit(out.GasUsed, cfg.MaxGas)
+	}
 	if out.GasLimit > cfg.MaxGas {
 		return out, errors.New("adjusted gas exceeds limit")
 	}
@@ -265,6 +283,11 @@ func SubmitReserved(ctx context.Context, rpc RPC, cfg Config, msgs []sdk.Msg, re
 	}
 	hash := cmt.Tx(b).Hash()
 	out.Hash = fmt.Sprintf("%X", hash)
+	if record != nil {
+		if err = record(out); err != nil {
+			return out, err
+		}
+	}
 	res, err := rpc.BroadcastTxSync(ctx, b)
 	if err != nil {
 		return out, err
