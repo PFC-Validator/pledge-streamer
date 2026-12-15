@@ -1,0 +1,9 @@
+# Embedded Pledge-2 IBC
+
+Pledge-2 and Pledge-1 share a chain ID. The dedicated reader verifies its slug, non-voting role and Pledge-2 fork block before serving the testnet worker. The worker checks that same block and a current ICS-23 membership proof. Its Pledge-2 profile is {"chain_id":"pledgeway-rehearsal-1","profile":"pledge-2-embedded"}. No external provider is accepted for this profile.
+
+The host listens for Comet new-block events. A pending authenticated request wakes at the next commit. The host queries the versioned application store directly. Block H results are checked against H+1. The worker keeps a rolling observation journal and reconciles outstanding commitments. A missing event outside the retained window needs operator recovery. First start reads up to 32 previous heights. The worker handles client updates and packet proofs. Three isolated fee signers enforce allowed messages, fee limits and channels. The host submits signed IBC maintenance envelopes through its local synchronous CheckTx callback. Confirmation scans the transaction validity window in the local block store without a transaction index.
+
+The reader and worker build against different SDK versions. Their internal interface requires mutual TLS on port 8875 with a dedicated CA, server DNS name pledge-2-native, worker DNS name testnet-relay and mounted ca.crt, tls.crt and tls.key. Permit ingress only from the worker. Leaf certificates reload on fresh connections. Restart both workloads when rotating the CA. No public ingress or host signing key is needed.
+
+Run testnetd -check-embedded with only the worker certificate mounted at /run/native before switching the live worker. This checks the fork, sync status, validator hashes, block results and state proof across two increasing heights. Preserve the existing worker data and fee key volumes. The operator feed remains local on 8873. Revert worker image and configuration together if verification fails.
