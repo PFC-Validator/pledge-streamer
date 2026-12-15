@@ -62,6 +62,15 @@ type Observer struct {
 var chainID = regexp.MustCompile(`^[A-Za-z0-9._-]{1,64}$`)
 var channelID = regexp.MustCompile(`^channel-(0|[1-9][0-9]{0,19})$`)
 
+// NewUnpaired tracks committed heights without accepting packet events.
+// Keep New strict so missing routes never silently disable packet processing.
+func NewUnpaired(chain string) (*Observer, error) {
+	if !chainID.MatchString(chain) {
+		return nil, errors.New("invalid unpaired chain ID")
+	}
+	return &Observer{s: Snapshot{Chain: chain, Blocks: []Clock{}, Events: []Event{}}}, nil
+}
+
 func New(chain string, routes []Route) (*Observer, error) {
 	if len(routes) == 0 || len(routes) > 64 {
 		return nil, errors.New("expected 1 to 64 transfer routes")

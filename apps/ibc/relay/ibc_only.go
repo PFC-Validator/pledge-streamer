@@ -34,12 +34,23 @@ import (
 // IBCOnly is a verified, read-only Source for a relay. There is no ABCI
 // application or signing key here. Genesis and validator state stay remote.
 type IBCOnly struct {
-	Providers  []string `json:"providers"`
-	BlockPeers []string `json:"block_peers"`
-	Height     int64    `json:"trusted_height"`
-	Hash       string   `json:"trusted_hash"`
-	Period     int64    `json:"trust_seconds"`
-	File       string   `json:"checkpoint"`
+	AwaitChannel bool     `json:"await_channel,omitempty"`
+	Providers    []string `json:"providers"`
+	BlockPeers   []string `json:"block_peers"`
+	Height       int64    `json:"trusted_height"`
+	Hash         string   `json:"trusted_hash"`
+	Period       int64    `json:"trust_seconds"`
+	File         string   `json:"checkpoint"`
+}
+
+func (c Config) onlyObserver() (*ibc.Observer, error) {
+	if c.IBCOnly.AwaitChannel {
+		if len(c.Routes) != 0 {
+			return nil, errors.New("await_channel requires zero routes")
+		}
+		return ibc.NewUnpaired(c.Chain)
+	}
+	return ibc.New(c.Chain, c.Routes)
 }
 
 func (c Config) validateOnly(live bool) error {
@@ -50,7 +61,7 @@ func (c Config) validateOnly(live bool) error {
 	if live || c.Tx != nil || c.Standby || c.Profile != "" || c.Journal != "" || c.MaxAttempts != 0 || c.Chain == ibc.Pledge2Chain || len(c.Peers) != 0 || c.Feed != "" || !validEndpoint(c.RPC, true) {
 		return errors.New("IBC-only requires a dedicated loopback reader, no signing or broadcasting")
 	}
-	if _, err := ibc.New(c.Chain, c.Routes); err != nil {
+	if _, err := c.onlyObserver(); err != nil {
 		return err
 	}
 	for _, r := range c.Routes {
@@ -77,6 +88,7 @@ func (c Config) validateOnly(live bool) error {
 }
 
 type onlyStatus struct {
+	Sequence    *uint64   `json:"next_channel_sequence,omitempty"`
 	Chain       string    `json:"chain_id"`
 	Height      int64     `json:"verified_height"`
 	Hash        string    `json:"block_hash"`
@@ -118,7 +130,7 @@ type onlyReader struct {
 
 func (o *onlyReader) ready() bool {
 	s := o.state()
-	return s.Height > 0 && s.Paths == len(o.cfg.Routes) && s.ProofHeight > 0 && s.Height-s.ProofHeight <= 10 && time.Since(s.Time) < time.Minute && time.Until(s.Time) < 10*time.Second
+	return (!o.cfg.IBCOnly.AwaitChannel || s.Sequence != nil) && s.Height > 0 && s.Paths == len(o.cfg.Routes) && s.ProofHeight > 0 && s.Height-s.ProofHeight <= 10 && time.Since(s.Time) < time.Minute && time.Until(s.Time) < 10*time.Second
 }
 func (o *onlyReader) state() onlyStatus { o.mu.RLock(); defer o.mu.RUnlock(); return o.status }
 func (o *onlyReader) snapshot(context.Context) (ibc.Snapshot, error) {
@@ -335,6 +347,13 @@ func (o *onlyReader) step(ctx context.Context, index int, block blockHint) error
 	h := tip.header.Height - 1
 	status := o.state()
 	if status.Provider != o.cfg.IBCOnly.Providers[index] || status.ProofHeight == 0 || h-status.ProofHeight >= 10 {
+		if o.cfg.IBCOnly.AwaitChannel {
+			sequence, e := verifiedSequence(ctx, s)
+			if e != nil {
+				return fmt.Errorf("IBC channel counter: %w", e)
+			}
+			status.Sequence = &sequence
+		}
 		for _, r := range o.cfg.Routes {
 			if r.B.Chain == o.cfg.Chain {
 				r.A, r.B = r.B, r.A
@@ -527,7 +546,7 @@ func (o *onlyReader) loop(ctx context.Context, blocks <-chan blockHint) error {
 	}
 }
 func runOnly(ctx context.Context, c Config) error {
-	obs, e := ibc.New(c.Chain, c.Routes)
+	obs, e := c.onlyObserver()
 	if e != nil {
 		return e
 	}

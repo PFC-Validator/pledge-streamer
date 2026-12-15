@@ -35,6 +35,12 @@ Choose a recent trusted block height and block hash from an independent authenti
 * The reader checks each configured ICS-20 channel, connection and counterparty client identity on startup, provider change and every ten heights. It checks the requested key and store height and verifies membership or absence against the signed app hash. Path checks do not establish a counterparty's current client freshness, availability or relayer funding.
 * A single atomic checkpoint stores the latest verified header and a bounded observation window. There is no application database. The in-memory header window starts afresh on restart. Older proof requests outside it are unavailable.
 
+## Before a transfer channel exists
+
+To follow a chain such as the Cosmos Hub testnet (`provider`) while the channel is being arranged, set `ibc_only.await_channel` to `true` and use `"routes": []`. Keep the same verified block pin, provider, block peer and durable checkpoint settings. The reader checks the ICS-23 membership proof for `nextChannelSequence` at H−1 against signed header H. The counter can be zero and must be an eight-byte unsigned integer. A missing or invalid proof prevents initial readiness. Check `next_channel_sequence`, `verified_store_height` and `verified_height` on `/status`.
+
+This mode observes heights only. It cannot create a client, reserve an identifier, sign, or move tokens. When both channel ends are open, replace the empty route list with the confirmed chain, port and channel pairing for ICS-20 transfer, then remove `await_channel` and restart. Verify `verified_paths` before relying on the packet feed. Use a separate execution worker for any packet delivery. The channel counter is a point-in-time observation and must never be used to infer a route.
+
 ## Operations
 
 Inspect `GET /status` for verified height, store proof height, provider, P2P counts, fallbacks, failed checks and proof counters. Counters start again on restart. `GET /readyz` returns 204 when all paths have recent proofs and the verified header is fresh. `GET /ibc/observations` returns the bounded packet and block feed. Use `-ready-url http://127.0.0.1:8871/readyz` for a local process probe.
