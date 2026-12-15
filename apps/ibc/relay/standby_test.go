@@ -96,3 +96,21 @@ func TestLocalStandby(t *testing.T) {
 		t.Fatal(err)
 	}
 }
+
+func TestTestnetChainProof(t *testing.T) {
+	for _, chain := range []string{"provider", "osmo-test-5"} {
+		n := newPrepareNode(t, ibc.End{Chain: chain, Channel: "channel-55"}, ibc.End{Chain: ibc.Pledge2Chain, Channel: "channel-7"}, "07-tendermint-3", "07-tendermint-4")
+		n.kv.Set([]byte(channel.KeyNextChannelSequence), binary.BigEndian.AppendUint64(nil, 56))
+		n.seal(t, chain, time.Now())
+		pin := checkpoint{3, hex.EncodeToString(n.tip.Header.Hash())}
+		if h, next, err := checkChain(t.Context(), n, chain, pin); err != nil || h != 3 || next != 56 {
+			t.Fatal(h, next, err)
+		}
+		if _, _, err := checkChain(t.Context(), n, ibc.Pledge2Chain, pin); err == nil {
+			t.Fatal("accepted cross-chain header")
+		}
+		if _, _, err := checkChain(t.Context(), changedSequence{n}, chain, pin); err == nil {
+			t.Fatal("accepted invalid proof")
+		}
+	}
+}

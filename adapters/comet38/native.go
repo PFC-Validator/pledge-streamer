@@ -5,8 +5,9 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"google.golang.org/protobuf/encoding/protowire"
+	"fmt"
 	"io"
+	"log"
 	"net/http"
 	"time"
 
@@ -17,27 +18,78 @@ import (
 	ct "github.com/cometbft/cometbft/rpc/core/types"
 	rt "github.com/cometbft/cometbft/rpc/jsonrpc/types"
 	"github.com/cometbft/cometbft/types"
+	"google.golang.org/protobuf/encoding/protowire"
 )
 
 // ServePledge2 runs inside the non-voting reader. No listener is opened
 // before the node's chain ID, voting status and fork have been checked.
 func ServePledge2(ctx context.Context, env *core.Environment, slug, dir string) error {
-	if slug != ibc.Pledge2Slug || env == nil || dir == "" {
+	if slug != ibc.Pledge2Slug {
 		return errors.New("expected Pledge-2 reader")
 	}
-	s, err := env.StateStore.Load()
-	if err != nil || s.ChainID != ibc.Pledge2Chain || s.Validators == nil || s.Validators.HasAddress(env.PubKey.Address()) {
-		return errors.New("wrong chain or voting peer")
+	return serveNative(ctx, env, ibc.Pledge2Chain, dir)
+}
+
+// ServeTestnet exposes an existing non-voting Provider or Osmosis testnet
+// host. Pledge-2 requires its own slug check because its chain ID is shared.
+func ServeTestnet(ctx context.Context, env *core.Environment, slug, dir string) error {
+	if slug == ibc.Pledge2Chain {
+		return errors.New("use ServePledge2 with the fork slug")
 	}
-	anchor := env.BlockStore.LoadBlockMeta(ibc.Pledge2Height)
-	if anchor == nil || anchor.BlockID.Hash.String() != ibc.Pledge2Hash {
-		return errors.New("wrong Pledge-2 fork")
+	return serveNative(ctx, env, slug, dir)
+}
+
+func serveNative(ctx context.Context, env *core.Environment, chain, dir string) error {
+	if env == nil || env.StateStore == nil || env.BlockStore == nil || env.PubKey == nil || dir == "" {
+		return errors.New("expected initialized non-voting reader and TLS directory")
+	}
+	// State sync can start beyond the compiled pin. Wait for an independently
+	// witnessed, retained checkpoint without interrupting consensus startup.
+	var p native.Profile
+	var warned int64
+	for {
+		profile, err := native.Pinned(chain)
+		if err != nil {
+			return err
+		}
+		p = profile
+		s, err := env.StateStore.Load()
+		if err != nil {
+			return err
+		}
+		if s.ChainID != "" && s.ChainID != p.Chain {
+			return errors.New("wrong chain")
+		}
+		if s.LastBlockHeight >= p.Height && env.BlockStore.Height() >= p.Height {
+			if s.ChainID != p.Chain || s.Validators == nil || s.Validators.HasAddress(env.PubKey.Address()) {
+				return errors.New("wrong chain or voting peer")
+			}
+			anchor := env.BlockStore.LoadBlockMeta(p.Height)
+			if anchor != nil {
+				if anchor.Header.ChainID != p.Chain || anchor.Header.Height != p.Height || anchor.BlockID.Hash.String() != p.Hash {
+					return errors.New("wrong embedded chain checkpoint")
+				}
+				break
+			}
+			if chain == ibc.Pledge2Chain {
+				return errors.New("missing Pledge-2 fork checkpoint")
+			}
+			if warned != p.Height {
+				log.Printf("embedded %s waiting for a retained checkpoint (missing %d, first retained %d)", chain, p.Height, env.BlockStore.Base())
+				warned = p.Height
+			}
+		}
+		select {
+		case <-ctx.Done():
+			return nil
+		case <-time.After(3 * time.Second):
+		}
 	}
 	tls, err := native.TLS(dir, true)
 	if err != nil {
 		return err
 	}
-	srv := &http.Server{Addr: ":" + native.Port, TLSConfig: tls, Handler: pledgeHandler(env), ReadHeaderTimeout: 3 * time.Second, ReadTimeout: 5 * time.Second, WriteTimeout: 32 * time.Second, IdleTimeout: time.Minute}
+	srv := &http.Server{Addr: ":" + native.Port, TLSConfig: tls, Handler: nativeHandler(env, p.Prefix), ReadHeaderTimeout: 3 * time.Second, ReadTimeout: 5 * time.Second, WriteTimeout: 32 * time.Second, IdleTimeout: time.Minute}
 	stop := context.AfterFunc(ctx, func() { srv.Close() })
 	defer stop()
 	err = srv.ListenAndServeTLS("", "")
@@ -47,10 +99,10 @@ func ServePledge2(ctx context.Context, env *core.Environment, slug, dir string) 
 	return err
 }
 
-func pledgeHandler(env *core.Environment) http.Handler {
+func nativeHandler(env *core.Environment, prefix string) http.Handler {
 	mux := http.NewServeMux()
 	limit := make(chan struct{}, 8)
-	mux.HandleFunc("POST "+native.Prefix+"{op}", func(w http.ResponseWriter, r *http.Request) {
+	mux.HandleFunc("POST "+prefix+"{op}", func(w http.ResponseWriter, r *http.Request) {
 		select {
 		case limit <- struct{}{}:
 			defer func() { <-limit }()
@@ -67,7 +119,7 @@ func pledgeHandler(env *core.Environment) http.Handler {
 		}
 		ctx, cancel := context.WithTimeout(r.Context(), 27*time.Second)
 		defer cancel()
-		v, err := pledgeCall(env, &rt.Context{HTTPReq: r.WithContext(ctx)}, r.PathValue("op"), q)
+		v, err := nativeCall(env, &rt.Context{HTTPReq: r.WithContext(ctx)}, r.PathValue("op"), q)
 		if err != nil {
 			http.Error(w, "native operation unavailable", 503)
 			return
@@ -83,7 +135,7 @@ func pledgeHandler(env *core.Environment) http.Handler {
 	return mux
 }
 
-func pledgeCall(env *core.Environment, c *rt.Context, op string, q native.Request) (any, error) {
+func nativeCall(env *core.Environment, c *rt.Context, op string, q native.Request) (any, error) {
 	var h *int64
 	if q.Height > 0 {
 		h = &q.Height
@@ -95,7 +147,7 @@ func pledgeCall(env *core.Environment, c *rt.Context, op string, q native.Reques
 		if env.BlockStore.Height() <= q.Height {
 			ctx, cancel := context.WithTimeout(c.Context(), 22*time.Second)
 			defer cancel()
-			const id = "streamer-pledge2-relay"
+			id := fmt.Sprintf("streamer-ibc-%p", c)
 			sub, err := env.EventBus.Subscribe(ctx, id, types.EventQueryNewBlock, 2)
 			if err != nil {
 				return nil, err

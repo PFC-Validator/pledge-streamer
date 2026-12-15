@@ -26,25 +26,39 @@ import (
 	host "github.com/cosmos/ibc-go/v8/modules/core/24-host"
 )
 
-// Embedded uses the Pledge-2 host's existing block store, state and mempool.
+// Embedded uses the selected host's existing block store, state and mempool.
 // The worker has no Comet endpoint, peers or independent consensus client.
 type Embedded struct {
-	http   *http.Client
-	obs    *ibc.Observer
-	mu     sync.RWMutex
-	status onlyStatus
+	profile native.Profile
+	http    *http.Client
+	obs     *ibc.Observer
+	mu      sync.RWMutex
+	status  onlyStatus
 }
 
 func NewEmbedded(routes []ibc.Route, dir string) (*Embedded, error) {
+	return NewEmbeddedFor(ibc.Pledge2Chain, routes, dir)
+}
+
+func NewEmbeddedFor(chain string, routes []ibc.Route, dir string) (*Embedded, error) {
+	obs, e := ibc.New(chain, routes)
+	if e != nil {
+		return nil, e
+	}
+	return newEmbedded(chain, dir, obs)
+}
+
+func newEmbedded(chain, dir string, obs *ibc.Observer) (*Embedded, error) {
+	p, e := native.Pinned(chain)
+	if e != nil {
+		return nil, e
+	}
 	tls, e := native.TLS(dir, false)
 	if e != nil {
 		return nil, e
 	}
-	obs, e := ibc.New(ibc.Pledge2Chain, routes)
-	if e != nil {
-		return nil, e
-	}
-	return &Embedded{http: &http.Client{Transport: &http.Transport{TLSClientConfig: tls, IdleConnTimeout: time.Minute}, Timeout: 29 * time.Second, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}, obs: obs}, nil
+	tls.ServerName = p.Server
+	return &Embedded{profile: p, http: &http.Client{Transport: &http.Transport{TLSClientConfig: tls, IdleConnTimeout: time.Minute}, Timeout: 29 * time.Second, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}, obs: obs}, nil
 }
 
 type request = native.Request
@@ -54,7 +68,7 @@ func callNative[T any](ctx context.Context, n *Embedded, op string, q request) (
 	if e != nil {
 		return nil, e
 	}
-	r, e := http.NewRequestWithContext(ctx, "POST", "https://"+native.Server+":"+native.Port+native.Prefix+op, bytes.NewReader(body))
+	r, e := http.NewRequestWithContext(ctx, "POST", "https://"+n.profile.Server+":"+native.Port+n.profile.Prefix+op, bytes.NewReader(body))
 	if e != nil {
 		return nil, e
 	}
@@ -149,12 +163,12 @@ func (n *Embedded) Run(ctx context.Context, file string, notify func(ibc.Snapsho
 	})
 	mux.HandleFunc("GET /readyz", func(w http.ResponseWriter, r *http.Request) {
 		if time.Since(n.state().Time) > time.Minute {
-			http.Error(w, "waiting for Pledge-2", 503)
+			http.Error(w, "waiting for "+n.profile.Slug, 503)
 			return
 		}
 		w.WriteHeader(204)
 	})
-	srv := http.Server{Addr: "127.0.0.1:8873", Handler: mux, ReadHeaderTimeout: 3 * time.Second, WriteTimeout: 5 * time.Second}
+	srv := http.Server{Addr: "127.0.0.1:" + n.profile.FeedPort, Handler: mux, ReadHeaderTimeout: 3 * time.Second, WriteTimeout: 5 * time.Second}
 	errs := make(chan error, 1)
 	go func() { errs <- srv.ListenAndServe() }()
 	defer srv.Close()
@@ -167,7 +181,10 @@ func (n *Embedded) Run(ctx context.Context, file string, notify func(ibc.Snapsho
 		default:
 		}
 		if err := n.step(ctx, &last, file, notify); err != nil {
-			log.Printf("Pledge-2 native: %.220s", err)
+			n.mu.Lock()
+			n.status.Failures++
+			n.mu.Unlock()
+			log.Printf("%s native: %.220s", n.profile.Slug, err)
 			select {
 			case <-ctx.Done():
 				return nil
@@ -182,15 +199,15 @@ func (n *Embedded) step(ctx context.Context, last *int64, file string, notify fu
 	if e != nil {
 		return e
 	}
-	height, _, e := checkStandby(ctx, n, pledge2Anchor())
+	height, seq, e := checkChain(ctx, n, n.profile.Chain, checkpoint{n.profile.Height, n.profile.Hash})
 	if e != nil {
 		return e
 	}
-	if height <= *last+1 {
+	if height <= *last+1 || height <= n.profile.Height {
 		return errors.New("waiting for newer native commit")
 	}
 	if *last == 0 {
-		*last = max(ibc.Pledge2Height-1, height-33)
+		*last = max(n.profile.Height-1, height-33)
 	}
 	for *last < height-1 {
 		h := *last + 1
@@ -199,7 +216,7 @@ func (n *Embedded) step(ctx context.Context, last *int64, file string, notify fu
 		if e != nil {
 			return e
 		}
-		if tip.Header == nil || tip.Commit == nil || tip.Height != next || tip.SignedHeader.ValidateBasic(ibc.Pledge2Chain) != nil {
+		if tip.Header == nil || tip.Commit == nil || tip.Height != next || tip.SignedHeader.ValidateBasic(n.profile.Chain) != nil {
 			return errors.New("wrong embedded header")
 		}
 		res, e := n.BlockResults(ctx, &h)
@@ -213,7 +230,7 @@ func (n *Embedded) step(ctx context.Context, last *int64, file string, notify fu
 		if e != nil {
 			return e
 		}
-		n.obs.Observe(ibc.Pledge2Chain, h, "local", tip.Time, raw)
+		n.obs.Observe(n.profile.Chain, h, "local", tip.Time, raw)
 		snap := n.obs.Snapshot()
 		if len(snap.Blocks) == 0 || snap.Blocks[len(snap.Blocks)-1].Height != h {
 			return errors.New("invalid embedded events")
@@ -233,7 +250,7 @@ func (n *Embedded) step(ctx context.Context, last *int64, file string, notify fu
 				return errors.New("catching up embedded events")
 			}
 			n.mu.Lock()
-			n.status = onlyStatus{Chain: ibc.Pledge2Chain, Provider: "embedded", Height: height, Hash: tip.Header.Hash().String(), Time: tip.Time, ProofHeight: h, P2PHeight: height, P2P: n.status.P2P + 1}
+			n.status = onlyStatus{Chain: n.profile.Chain, Sequence: &seq, Provider: "embedded", Height: height, Hash: tip.Header.Hash().String(), Time: tip.Time, ProofHeight: h, P2PHeight: height, P2P: n.status.P2P + 1, Failures: n.status.Failures}
 			n.mu.Unlock()
 			notify(snap)
 		}
@@ -245,8 +262,11 @@ func (n *Embedded) step(ctx context.Context, last *int64, file string, notify fu
 // CheckEmbedded is an unsigned deployment gate. Check two distinct heads
 // so a static but recent host cannot pass the native cutover.
 func CheckEmbedded(ctx context.Context, dir string) error {
-	routes := []ibc.Route{{A: ibc.End{Chain: ibc.Pledge2Chain, Channel: "channel-632"}, B: ibc.End{Chain: "provider", Channel: "channel-614"}}}
-	n, e := NewEmbedded(routes, dir)
+	return CheckEmbeddedFor(ctx, ibc.Pledge2Chain, dir)
+}
+
+func CheckEmbeddedFor(ctx context.Context, chain, dir string) error {
+	n, e := newEmbedded(chain, dir, nil)
 	if e != nil {
 		return e
 	}
@@ -256,7 +276,7 @@ func CheckEmbedded(ctx context.Context, dir string) error {
 		if _, e := callNative[ct.ResultCommit](ctx, n, "head", request{Height: last}); e != nil {
 			return e
 		}
-		height, seq, e := checkStandby(ctx, n, pledge2Anchor())
+		height, seq, e := checkChain(ctx, n, n.profile.Chain, checkpoint{n.profile.Height, n.profile.Hash})
 		if e != nil {
 			return e
 		}
@@ -267,7 +287,7 @@ func CheckEmbedded(ctx context.Context, dir string) error {
 		if e != nil {
 			return e
 		}
-		if st.NodeInfo.Network != ibc.Pledge2Chain || st.SyncInfo.CatchingUp {
+		if st.NodeInfo.Network != chain || st.SyncInfo.CatchingUp {
 			return errors.New("host not synced")
 		}
 		tip, e := n.Commit(ctx, &height)
@@ -288,7 +308,7 @@ func CheckEmbedded(ctx context.Context, dir string) error {
 		if e = checkResults(res, tip.SignedHeader); e != nil {
 			return e
 		}
-		log.Printf("verified embedded Pledge-2 height=%d proof=%d next_channel_sequence=%d", height, h, seq)
+		log.Printf("verified embedded %s height=%d proof=%d next_channel_sequence=%d", n.profile.Slug, height, h, seq)
 		last = height
 	}
 	return nil

@@ -37,33 +37,37 @@ func pledge2Anchor() checkpoint { return checkpoint{ibc.Pledge2Height, ibc.Pledg
 // The local Comet node is trusted. Identify the fork before accepting any new
 // head, then test the versioned IBC store without choosing a channel or client.
 func checkStandby(ctx context.Context, node Source, pin checkpoint) (int64, uint64, error) {
+	return checkChain(ctx, node, ibc.Pledge2Chain, pin)
+}
+
+func checkChain(ctx context.Context, node Source, chain string, pin checkpoint) (int64, uint64, error) {
 	want, err := hex.DecodeString(pin.hash)
 	if err != nil || len(want) != 32 || pin.height <= 0 {
 		return 0, 0, errors.New("invalid checkpoint")
 	}
 	anchor, err := node.Commit(ctx, &pin.height)
 	if err != nil {
-		return 0, 0, fmt.Errorf("Pledge-2 checkpoint unavailable: %w", err)
+		return 0, 0, fmt.Errorf("embedded checkpoint unavailable: %w", err)
 	}
 	if anchor == nil || anchor.Header == nil || anchor.Commit == nil || anchor.Height != pin.height ||
-		anchor.SignedHeader.ValidateBasic(ibc.Pledge2Chain) != nil || !bytes.Equal(anchor.Header.Hash(), want) ||
+		anchor.SignedHeader.ValidateBasic(chain) != nil || !bytes.Equal(anchor.Header.Hash(), want) ||
 		!bytes.Equal(anchor.Commit.BlockID.Hash, want) {
-		return 0, 0, errors.New("Pledge-2 checkpoint mismatch")
+		return 0, 0, errors.New("embedded checkpoint mismatch")
 	}
 	tip, err := node.Commit(ctx, nil)
 	if err != nil {
 		return 0, 0, err
 	}
-	if tip == nil || tip.Header == nil || tip.Commit == nil || tip.SignedHeader.ValidateBasic(ibc.Pledge2Chain) != nil ||
+	if tip == nil || tip.Header == nil || tip.Commit == nil || tip.SignedHeader.ValidateBasic(chain) != nil ||
 		tip.Height < pin.height || tip.Height < 3 || time.Since(tip.Time) > time.Minute || time.Until(tip.Time) > 10*time.Second ||
 		tip.Height == pin.height && !bytes.Equal(tip.Header.Hash(), want) {
-		return 0, 0, errors.New("stale or wrong Pledge-2 tip")
+		return 0, 0, errors.New("stale or wrong embedded tip")
 	}
 	key := []byte(channel.KeyNextChannelSequence)
 	h := tip.Height - 1
 	r, err := node.ABCIQueryWithOptions(ctx, "/store/ibc/key", key, rpc.ABCIQueryOptions{Height: h, Prove: true})
 	if err != nil {
-		return 0, 0, fmt.Errorf("Pledge-2 IBC state: %w", err)
+		return 0, 0, fmt.Errorf("embedded IBC state: %w", err)
 	}
 	if r == nil || r.Response.Code != 0 || r.Response.Height != h || !bytes.Equal(r.Response.Key, key) || len(r.Response.Value) != 8 {
 		return 0, 0, errors.New("invalid next-channel sequence response")
@@ -73,7 +77,7 @@ func checkStandby(ctx context.Context, node Source, pin checkpoint) (int64, uint
 		return 0, 0, err
 	}
 	if err = p.VerifyMembership(commitment.GetSDKSpecs(), commitment.NewMerkleRoot(tip.AppHash), commitment.NewMerklePath("ibc", string(key)), r.Response.Value); err != nil {
-		return 0, 0, fmt.Errorf("Pledge-2 IBC membership proof: %w", err)
+		return 0, 0, fmt.Errorf("embedded IBC membership proof: %w", err)
 	}
 	return tip.Height, binary.BigEndian.Uint64(r.Response.Value), nil
 }

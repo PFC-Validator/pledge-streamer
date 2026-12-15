@@ -20,7 +20,7 @@ The sample profile maps seven readers to local ports 18910 through 18916. Change
 - `observer` reads the native Streamer observation window.
 - `ibc-only` reads that window and the verified header, proof height and P2P counters.
 - `standby` checks the pinned Pledge-2 fork and an IBC store proof on its loopback Comet interface.
-- `proof-only` requires an explicitly configured proof-only reader. It has no packet timings.
+- `proof-only` shows no packet timings until the corresponding testnet reports a verified embedded feed.
 
 `Testnet` separates testnet and mainnet routes. The profile permits one reader per chain ID. Never place two forks with the same consensus ID in the same profile. Check the Pledge-2 pin whenever the fork changes. The configuration controls the list of pairs eligible for opening a new path. Register completed channels with their confirmed IDs in the observer, relay and console configuration, then restart with the new profile.
 
@@ -91,7 +91,7 @@ The overview separates two signals. **Channels** checks both on-chain clients th
 Build `./cmd/streamer-testnetd` from the relay module. Its Dockerfile expects the statically linked Linux binary named `testnetd` as build context. The image serves two roles.
 
 - Run one `-signer <chain-id>` process for each testnet with its own empty, persistent, writable `/key` directory and a shared private Unix socket directory mounted at `/run/relay`. An empty key directory creates a new fee address. Store these volumes securely. Each signer restricts its chain, fee, gas, client IDs, channel pairs and message types. The allowed actions are update, receive, acknowledgement and timeout. There is no bank send or IBC transfer authority.
-- Run one worker with `-config <file>`. Its configuration is a JSON array of three IBC-only reader profiles with distinct local listeners and persistent checkpoints. Omit routes and let the service select its fixed testnet pairs. The Pledge-2 checkpoint must match the active rehearsal. Osmosis uses proof-only mode. Add `-broadcast` and mount the socket directory read-only for live testnet use. Keep signer volumes out of the worker. Use one replica with a recreate rollout to serialize transactions and preserve the journals.
+- Run one worker with `-config <file>`. Its configuration is a JSON array of three [reader profiles](ibc-embedded.md) with distinct local listeners and persistent checkpoints. Omit routes and let the service select its fixed testnet pairs. The Pledge-2 checkpoint must match the active rehearsal. The console detects embedded readers from a fresh status and observation feed. Add `-broadcast` and mount the socket directory read-only for live testnet use. Keep signer volumes out of the worker. Use one replica with a recreate rollout to serialize transactions and preserve the journals.
 
 Verified block callbacks wake packet handling in-process. The light readers use Comet RPCs for state witnesses, indexed packet data, simulation, submission and transaction confirmation. The Osmosis provider prunes block results, so its verified headers trigger a check of outstanding commitments. A separate reconciliation loop retries interrupted work and checks the six client deadlines. The worker attempts the first refresh on startup when it has no receipt for that client, then refreshes after one third of the trusting period or one day, whichever comes first. Expired or frozen clients require operator intervention.
 

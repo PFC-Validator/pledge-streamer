@@ -21,6 +21,7 @@ import (
 	"time"
 
 	"github.com/PFC-Validator/pledge-streamer/apps/ibc"
+	"github.com/PFC-Validator/pledge-streamer/apps/ibc/native"
 	relay "github.com/PFC-Validator/pledge-streamer/apps/ibc/relay"
 	"github.com/PFC-Validator/pledge-streamer/apps/ibc/relay/tx"
 	rpc "github.com/cometbft/cometbft/rpc/client/http"
@@ -230,12 +231,17 @@ func main() {
 	cfg := flag.String("config", "", "testnet observer profiles")
 	live := flag.Bool("broadcast", false, "enable testnet signing via dedicated sockets")
 	ready := flag.Bool("ready", false, "check local reader readiness")
-	verify := flag.Bool("check-embedded", false, "verify Pledge-2 without a signer")
+	verify := flag.Bool("check-embedded", false, "verify an embedded reader without a signer")
+	chain := flag.String("chain", p, "embedded chain ID for -check-embedded")
 	flag.Parse()
 	if *verify {
 		ctx, cancel := context.WithTimeout(context.Background(), 50*time.Second)
 		defer cancel()
-		if err := relay.CheckEmbedded(ctx, "/run/native"); err != nil {
+		profile, err := native.ForChain(*chain)
+		if err != nil {
+			log.Fatal(err)
+		}
+		if err := relay.CheckEmbeddedFor(ctx, profile.Chain, profile.ClientDir); err != nil {
 			log.Fatal(err)
 		}
 		return
@@ -274,10 +280,6 @@ func main() {
 		for _, r := range lanes(c.Chain) {
 			c.Routes = append(c.Routes, ibc.Route{A: r.a.id(), B: r.b.id()})
 		}
-		hc := &http.Client{Timeout: 10 * time.Second, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
-		if c.Chain == o {
-			hc.Transport = &budget{transport: http.DefaultTransport}
-		}
 		var w identity
 		if *live {
 			for i := 0; i < 30; i++ {
@@ -294,17 +296,25 @@ func main() {
 			w.Address, _ = bech32.ConvertAndEncode(n.prefix, make([]byte, 20))
 		}
 		t := tx.Config{ChainID: c.Chain, Address: w.Address, PublicKey: w.PublicKey, GasPrice: n.price + n.denom, MaxFee: fmt.Sprint(n.max) + n.denom, MaxGas: 2000000, Signer: "/bin/relay-sign", Broadcast: *live}
-		if c.Chain == p {
-			host, err := relay.NewEmbedded(c.Routes, "/run/native")
+		if c.Profile != "" {
+			profile, err := native.ForChain(c.Chain)
+			if err != nil {
+				log.Fatal(err)
+			}
+			host, err := relay.NewEmbeddedFor(c.Chain, c.Routes, profile.ClientDir)
 			if err != nil {
 				log.Fatal(err)
 			}
 			nd := &node{backend: host, embedded: host, config: t, dir: "/data"}
-			d.nodes[p] = nd
+			d.nodes[c.Chain] = nd
 			g.Go(func() error {
 				return host.Run(run, nd.file("native-events"), func(s ibc.Snapshot) { nd.notify(s, d.wake) })
 			})
 			continue
+		}
+		hc := &http.Client{Timeout: 10 * time.Second, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
+		if c.Chain == o {
+			hc.Transport = &budget{transport: http.DefaultTransport}
 		}
 		client, e := rpc.NewWithClient(c.IBCOnly.Providers[0], "/websocket", hc)
 		if e != nil {
@@ -323,8 +333,12 @@ func main() {
 }
 
 func validProfile(c relay.Config) bool {
-	if c.Chain == p {
-		return c.Profile == "pledge-2-embedded" && c.IBCOnly == nil && c.RPC == "" && len(c.Peers) == 0 && len(c.Routes) == 0 && !c.Standby
+	profile, err := native.ForChain(c.Chain)
+	if err != nil {
+		return false
+	}
+	if c.Chain == p || c.Profile != "" {
+		return c.Profile == profile.Slug+"-embedded" && c.Tx == nil && c.Mesh == (relay.Mesh{}) && c.Journal == "" && c.MaxAttempts == 0 && c.Feed == "" && c.IBCOnly == nil && c.RPC == "" && len(c.Peers) == 0 && len(c.Routes) == 0 && !c.Standby
 	}
 	return c.Profile == "" && c.IBCOnly != nil && len(c.IBCOnly.Providers) > 0
 }
