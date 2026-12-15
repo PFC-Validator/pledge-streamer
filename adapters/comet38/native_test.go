@@ -13,7 +13,7 @@ import (
 func TestEmbeddedHost(t *testing.T) {
 	queries := new(relayQueries)
 	pool := new(relayPool)
-	handler := pledgeHandler(&core.Environment{ProxyAppQuery: queries, Mempool: pool})
+	handler := nativeHandler(&core.Environment{ProxyAppQuery: queries, Mempool: pool}, native.Prefix)
 	post := func(op string, q native.Request) int {
 		raw, _ := json.Marshal(q)
 		w := httptest.NewRecorder()

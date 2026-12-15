@@ -83,7 +83,7 @@ func metrics(w http.ResponseWriter, f fleet) {
 			up = 1
 		}
 		fmt.Fprintf(w, "streamer_ibc_reader_up{chain=%q} %d\nstreamer_ibc_height{chain=%q} %d\nstreamer_ibc_missing_blocks{chain=%q} %d\n", n.ID, up, n.ID, n.Height, n.ID, n.Gaps)
-		if n.Mode == "ibc-only" || n.Mode == "proof-only" {
+		if n.Mode == "ibc-only" || n.Mode == "proof-only" || n.Mode == "embedded" {
 			fmt.Fprintf(w, "streamer_ibc_p2p_blocks_total{chain=%q} %d\nstreamer_ibc_proof_failures_total{chain=%q} %d\n", n.ID, n.P2P, n.ID, n.Failures)
 		}
 	}

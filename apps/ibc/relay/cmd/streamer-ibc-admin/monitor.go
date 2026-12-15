@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"github.com/PFC-Validator/pledge-streamer/apps/ibc"
+	"github.com/PFC-Validator/pledge-streamer/apps/ibc/native"
 	"github.com/PFC-Validator/pledge-streamer/apps/ibc/relay"
 )
 
@@ -142,19 +143,6 @@ func pollNode(ctx context.Context, n network) (node, ibc.Snapshot) {
 		}
 		return x, s
 	}
-	if n.Mode != "proof-only" {
-		if get(ctx, n.Feed+"/ibc/observations", &s) != nil || s.Chain != n.ID || len(s.Blocks) == 0 || len(s.Blocks) > ibc.MaxBlocks || len(s.Events) > ibc.MaxEvents {
-			x.Problem = "Feed unavailable or wrong chain"
-			return x, ibc.Snapshot{}
-		}
-		last := s.Blocks[len(s.Blocks)-1]
-		x.Height = last.Height
-		x.Last = last.Seen
-		x.Gaps = s.Gaps
-		x.Rejected = s.Rejected
-		x.Evicted = s.Evicted
-		x.Events = len(s.Events)
-	}
 	if n.Mode == "ibc-only" || n.Mode == "proof-only" {
 		var st struct {
 			Provider  string    `json:"provider"`
@@ -168,10 +156,14 @@ func pollNode(ctx context.Context, n network) (node, ibc.Snapshot) {
 			Verified  int64     `json:"verified_packets"`
 			Time      time.Time `json:"block_time"`
 		}
-		if get(ctx, n.Feed+"/status", &st) != nil || st.ID != n.ID || st.ProofOnly != (n.Mode == "proof-only") || st.H < x.Height || st.Proof < 1 || st.Proof >= st.H || st.H-st.Proof > 11 || time.Since(st.Time) > time.Minute || time.Until(st.Time) > 10*time.Second {
+		err := get(ctx, n.Feed+"/status", &st)
+		_, profileErr := native.ForChain(n.ID)
+		embedded := profileErr == nil && n.Testnet && st.Provider == "embedded"
+		if err != nil || st.ID != n.ID || st.ProofOnly != (n.Mode == "proof-only" && !embedded) || st.Proof < 1 || st.Proof >= st.H || st.H-st.Proof > 11 || time.Since(st.Time) > time.Minute || time.Until(st.Time) > 10*time.Second {
 			x.Problem = "Proof unavailable or stale"
+			return x, s
 		} else {
-			if n.Testnet && n.ID == ibc.Pledge2Chain && st.Provider == "embedded" && n.Mode == "ibc-only" {
+			if embedded {
 				x.Mode = "embedded"
 			}
 			if st.ProofOnly {
@@ -184,6 +176,24 @@ func pollNode(ctx context.Context, n network) (node, ibc.Snapshot) {
 			x.Failures = st.Failures
 			x.Verified = st.Verified
 		}
+	}
+	if x.Mode != "proof-only" {
+		if get(ctx, n.Feed+"/ibc/observations", &s) != nil || s.Chain != n.ID || len(s.Blocks) == 0 || len(s.Blocks) > ibc.MaxBlocks || len(s.Events) > ibc.MaxEvents {
+			x.Problem = "Feed unavailable or wrong chain"
+			return x, ibc.Snapshot{}
+		}
+		last := s.Blocks[len(s.Blocks)-1]
+		if x.Height == 0 {
+			x.Height = last.Height
+		} else if last.Height > x.Height {
+			x.Problem = "Feed ahead of verified height"
+			return x, ibc.Snapshot{}
+		}
+		x.Last = last.Seen
+		x.Gaps = s.Gaps
+		x.Rejected = s.Rejected
+		x.Evicted = s.Evicted
+		x.Events = len(s.Events)
 	}
 	if x.Height <= 0 || time.Since(time.UnixMilli(x.Last)) > 30*time.Second || x.Last > time.Now().UnixMilli()+1000 {
 		x.Problem = "Stale observations"

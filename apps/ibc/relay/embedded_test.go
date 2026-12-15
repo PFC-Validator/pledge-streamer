@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"encoding/json"
 	"errors"
+	"github.com/PFC-Validator/pledge-streamer/apps/ibc/native"
 	"io"
 	"net/http"
 	"testing"
@@ -29,7 +30,8 @@ func TestEmbeddedPendingBeforeProof(t *testing.T) {
 			value  string
 			wait   bool
 		}{{41, "", true}, {41, "existing", false}, {42, "", false}} {
-			n := Embedded{obs: obs, status: onlyStatus{Height: 42, ProofHeight: 41}}
+			profile, _ := native.ForChain(a.Chain)
+			n := Embedded{profile: profile, obs: obs, status: onlyStatus{Height: 42, ProofHeight: 41}}
 			n.http = &http.Client{Transport: recoveryTransport(func(r *http.Request) (*http.Response, error) {
 				var q request
 				if json.NewDecoder(r.Body).Decode(&q) != nil || q.Height != 41 || !bytes.Contains(q.Data, []byte("channel-632/sequences/3")) {

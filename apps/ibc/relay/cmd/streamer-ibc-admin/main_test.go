@@ -206,3 +206,23 @@ func TestEmbeddedModeRequiresFreshReaderEvidence(t *testing.T) {
 		}
 	}
 }
+
+func TestEmbeddedTestnetConsole(t *testing.T) {
+	for _, tc := range []struct{ chain, mode string }{{"osmo-test-5", "proof-only"}, {"provider", "ibc-only"}} {
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			switch r.URL.Path {
+			case "/status":
+				json.NewEncoder(w).Encode(map[string]any{"provider": "embedded", "chain_id": tc.chain, "verified_height": 123, "verified_store_height": 122, "block_time": time.Now()})
+			case "/ibc/observations":
+				json.NewEncoder(w).Encode(map[string]any{"chain_id": tc.chain, "blocks": []map[string]int64{{"height": 122, "seen_ms": time.Now().UnixMilli()}}})
+			default:
+				http.NotFound(w, r)
+			}
+		}))
+		n, snap := pollNode(t.Context(), network{ID: tc.chain, Testnet: true, Mode: tc.mode, Feed: srv.URL})
+		srv.Close()
+		if n.Mode != "embedded" || n.Problem != "" || len(snap.Blocks) != 1 || n.Height != 123 {
+			t.Fatal(n, snap)
+		}
+	}
+}
