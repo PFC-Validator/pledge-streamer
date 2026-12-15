@@ -41,7 +41,19 @@ go build -o ./tla-index ./cmd/tla-index
 
 Omit `-every` for one capture. For a retained historical block, also pass `-height H`. The collector pins the block number and cross-checks its hash and time at the end. It requires matching height headers on all smart, raw-state and bank reads. An LCD is trusted to answer truthfully at that height. The checkpoint carries no cryptographic state proof.
 
-Each immutable gzip file contains one block's registry, all four staking groups, applied distributions, gauge and connector inputs, compounder configuration, direct share keys, amp denoms, owner balances and bank supply. Raw reads scan the staking `shares` and compounder `asset_config` namespaces only. The collector stores pool reserves and LP supply where available. Failed pair discovery, gauge previews or emission input lookups appear under `Gaps`. An empty or single-asset position may lack a pair. Unattributed LP includes integer rounding, missing wrapper mappings and shares owned by the wrapper itself. No residual is spread across other holders.
+Each immutable gzip file contains one block's registry, all four staking groups, applied distributions, gauge and connector inputs, compounder configuration, direct share keys, amp denoms, owner balances and bank supply. Raw reads scan the staking `shares` and compounder `asset_config` namespaces only. The collector stores pool reserves and LP supply where available. Failed pair discovery, gauge previews or emission input lookups appear under `Gaps`. A pool in the single group can still be an LP. The collector uses the staked token identity to select a query. It never treats an LP lookup failure as evidence of a standalone asset.
+
+Standalone observations keep `Pair` empty and `Reserves` null. Read `SingleAsset` in the checkpoint or `tla_shadow.pools.single_asset` in PostgreSQL. `Custody` measures the staking contract's token balance, which can include fees. Use `Total` and reconciled shares for stake. `Supply` is the staked token's supply and is separate from the compounder receipt supply.
+
+| Kind | Height-pinned inputs |
+| --- | --- |
+| `creda_v_supply` | CW20 balance and token supply for vcausdci and vcawbtc, plus the Creda market state verified against the proxy and underlying denom |
+| `eris_stake` | ampCAPA bank balance and supply, plus Eris hub backing and exchange rate. The hub share total must match the bank supply. |
+| `ibc_voucher` | Phoenix balance and local bank supply, plus the denom trace verified against its ICS-20 hash. The trace identifies xASTRO on Neutron. It conveys no remote price or exchange rate. |
+
+Historical files remain readable. Collect a corrected historical height in a separate directory and select one observation per height before import. Keep original files immutable.
+
+Unattributed LP includes integer rounding, missing wrapper mappings and shares owned by the wrapper itself. No residual is spread across other holders.
 
 Checkpoint storage must support durable file sync and same-directory hard links. A single sample measured about 48 KiB compressed, roughly 410 MiB for a year of hourly samples at that size, excluding database copies and backups. Measure actual growth and set retention before enabling a long-lived job. Back up immutable files off the reader volume before pruning. Never replace a failed historical sample with a newer height.
 

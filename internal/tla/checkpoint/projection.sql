@@ -17,6 +17,7 @@ CREATE TABLE IF NOT EXISTS tla_shadow.pools(
  PRIMARY KEY(incarnation,height,lane,asset),
  FOREIGN KEY(incarnation,height) REFERENCES tla_shadow.checkpoints ON DELETE CASCADE
 );
+ALTER TABLE tla_shadow.pools ADD COLUMN IF NOT EXISTS single_asset jsonb;
 CREATE TABLE IF NOT EXISTS tla_shadow.flows(
  incarnation bigint NOT NULL,
  height bigint NOT NULL,tx_index integer NOT NULL,event_index integer NOT NULL,
