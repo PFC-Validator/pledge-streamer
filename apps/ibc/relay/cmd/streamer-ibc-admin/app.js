@@ -5,6 +5,7 @@ const $ = (id) => document.getElementById(id),
   fmt = (n) => (n == null ? "—" : n.toLocaleString("en-US")),
   ms = (n) => (n == null ? "—" : (n / 1000).toFixed(2) + " s"),
   clock = (t) => new Date(t).toLocaleTimeString();
+let disconnected = false;
 let f,
   tab = 0,
   scope = "All networks",
@@ -14,7 +15,7 @@ let f,
   nodes = [],
   links = [];
 const titles = [
-  "Network overview",
+  "Interchain watch",
   "Streamers",
   "Channels",
   "Packet recovery",
@@ -65,15 +66,186 @@ const health = (l) =>
   );
 const healthy = (n) =>
   n.Problem ? badge("Check feed", "warn") : badge("Online");
-const ico = [
-  "M3 17V7m6 14V3m6 14V7m6 7v-4",
-  "M3 7h17l-4-4M21 17H4l4 4",
-  "M12 3a9 9 0 1 0 .1 0M12 7v5l4 2",
-  "M5 5h14v14H5zM5 10h14M12 10v9",
-];
-function stat(i, label, value, note) {
-  return `<div class="card stat"><div class="k">${label}</div><svg class="ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round" stroke-width="1.6"><path d="${ico[i]}"/></svg><b>${value}</b><p>${note}</p></div>`;
+const ago = (t) => {
+  const delta = (Date.now() - Date.parse(t)) / 1000;
+  if (!Number.isFinite(delta) || delta > 31536000) return "Unknown";
+  if (delta < 0) return "Just now";
+  return delta < 60
+    ? Math.floor(delta) + "s ago"
+    : delta < 3600
+      ? Math.floor(delta / 60) + "m ago"
+      : Math.floor(delta / 3600) + "h ago";
+};
+const dateTime = (t) =>
+  Date.parse(t) > 0
+    ? new Date(t).toLocaleString("en-US", {
+        month: "short",
+        day: "numeric",
+        hour: "numeric",
+        minute: "2-digit",
+      })
+    : "Unconfirmed";
+const worker = (e) => f.Maintenance?.Paths?.[e.Chain + "/" + e.Channel];
+function workerState(e) {
+  const w = worker(e);
+  if (!test(e.Chain)) return "Monitor only";
+  if (
+    disconnected ||
+    f.Nodes[number(e.Chain)]?.Problem ||
+    f.Nodes[number(w?.Peer)]?.Problem
+  )
+    return "Reader offline";
+  if (
+    !w ||
+    w.Client !== e.Client ||
+    w.Peer !==
+      f.Links.find((l) => l.Ends.includes(e))?.Ends.find((x) => x !== e)?.Chain
+  )
+    return "No telemetry";
+  if (!Date.parse(w.Checked) || Date.now() - Date.parse(w.Checked) > 135000)
+    return "Stale";
+  if (!f.Maintenance.Live) return "Observe only";
+  if (w.Error)
+    return w.Error.includes("AccountInfo")
+      ? "Check fees"
+      : w.Error.includes("waiting for verified")
+        ? "Waiting"
+        : "Deferred";
+  if (!w.LastTx) return "Confirming";
+  if (!Date.parse(w.Expires) || !Date.parse(w.Refresh)) return "Unconfirmed";
+  if (Date.parse(w.Expires) < Date.now()) return "Expired";
+  if (Date.parse(w.Refresh) < Date.now() - 120000) return "Refresh overdue";
+  return "Running";
 }
+const okRoute = (l) =>
+  issues(l) === "Active" &&
+  !l.Ends.some((e) => f.Nodes[number(e.Chain)]?.Problem) &&
+  freshScan();
+const freshScan = () =>
+  Date.now() - Date.parse(f.Scanned) < 120000 && !disconnected;
+function routeState(l) {
+  if (!freshScan()) return "Scan stale";
+  if (issues(l) !== "Active") return issues(l);
+  if (!okRoute(l)) return "Reader offline";
+  if (test(l.Ends[0].Chain)) {
+    const states = l.Ends.map(workerState);
+    return states.find((v) => v !== "Running") || "Running";
+  }
+  return "Active";
+}
+const good = (s) => ["Active", "Running"].includes(s);
+function report() {
+  const bad = links.filter((l) => !good(routeState(l)));
+  const offline = nodes.filter((n) => n.Problem);
+  const visibleTest = nodes.some((n) => n.Testnet);
+  const total = links.length;
+  const unknown =
+    !freshScan() || !total || links.some((l) => !l.Open || l.Issues?.length);
+  const metric = (label, value, desc) =>
+    `<div class="metric"><span class="k">${label}</span><strong>${value}</strong><p>${desc}</p></div>`;
+  const count = (n, t) => `${n}<small> / ${t}</small>`;
+  const up = nodes.length - offline.length;
+  const active = links.filter((l) => issues(l) === "Active").length;
+  const watched = links.flatMap((l) => l.Ends).filter((e) => test(e.Chain));
+  const running = watched.filter((e) => workerState(e) === "Running").length;
+  const caption = disconnected
+    ? "Console disconnected"
+    : !total
+      ? "Checking channel pairs"
+      : !freshScan()
+        ? "Channel scan is stale"
+        : offline.length
+          ? offline.length +
+            " reader" +
+            (offline.length === 1 ? "" : "s") +
+            " offline"
+          : bad.length
+            ? bad.length +
+              " route" +
+              (bad.length === 1 ? " needs" : "s need") +
+              " attention"
+            : packets.length
+              ? "Packets in transit"
+              : "All routes healthy";
+  const detail = offline.length
+    ? offline.map((n) => esc(n.Name)).join(", ") + " · Check the reader feed"
+    : bad.length
+      ? [...new Set(bad.map(routeState))].map(esc).join(" · ")
+      : !total
+        ? "Waiting for both ends of each channel"
+        : unknown
+          ? "Coverage is incomplete"
+          : "Channel scan " + ago(f.Scanned);
+  return `<section class="brief"><div class="lead"><div class="signal ${bad.length || offline.length || unknown ? "warn" : "mint"}"><i class="dot"></i>${caption}</div><div class="sub">${detail}</div></div>
+ ${metric("Readers", count(up, nodes.length), "Reporting")}
+ ${metric("Channels", !freshScan() || !total ? "—" : count(active, total), "Both clients active")}
+ ${visibleTest ? metric("Auto relay", watched.length && f.Maintenance ? count(running, watched.length) : "—", "Testnet directions") : ""}
+ ${metric("Packets", unknown ? (packets.length ? packets.length + "+" : "—") : packets.length, unknown ? "Partial scan" : "Outstanding")}</section>`;
+}
+function watch() {
+  const ordered = [...links].sort(
+    (a, b) =>
+      Number(good(routeState(a))) - Number(good(routeState(b))) ||
+      Number(test(b.Ends[0].Chain)) - Number(test(a.Ends[0].Chain)),
+  );
+  const rows = ordered
+    .map((l) => {
+      const [a, b] = l.Ends;
+      const state = routeState(l),
+        fresh = good(state),
+        known = freshScan() && l.Open && !l.Issues?.length;
+      const lane = (e) =>
+        `<span class="terminal"><b>${name(e.Chain)}</b><small>${esc(e.Channel)}</small></span>`;
+      return act(
+        "link:" + f.Links.indexOf(l),
+        `<span class="runline">${lane(a)}<svg viewBox="0 0 120 26" aria-hidden="true" class="${fresh ? "ok" : "fault"}"><path d="M4 9H116l-5-4M116 17H4l5 4"/><circle cx="4" cy="9" r="2.5"/><circle cx="116" cy="17" r="2.5"/></svg>${lane(b)}</span><span class="env">${test(a.Chain) ? "Testnet" : "Mainnet"}</span><span class="state ${fresh ? "mint" : "warn"}"><i class="dot"></i>${esc(state)}</span><span class="num">${known ? fmt(l.Pending?.length || 0) : "—"}</span><span class="chev">›</span>`,
+        "lane",
+      );
+    })
+    .join("");
+  const readerList = nodes
+    .map((n) =>
+      act(
+        "node:" + number(n.ID),
+        `<span class="station"><i class="dot ${n.Problem ? "red" : "mint"}"></i>${esc(n.Name)}</span><span class="height ${n.Problem ? "red" : ""}">${n.Problem ? "Offline" : n.Height ? fmt(n.Height) : "Waiting"}</span>`,
+        "reader",
+      ),
+    )
+    .join("");
+  const deadlines = links
+    .flatMap((l) => l.Ends)
+    .filter((e) => test(e.Chain))
+    .map((e) => [e, worker(e)])
+    .filter(([, w]) => Date.parse(w?.Expires) > 0)
+    .sort((a, b) => Date.parse(a[1].Expires) - Date.parse(b[1].Expires));
+  const due = deadlines[0];
+  const clients = due
+    ? `<section class="deadline"><span class="k">Earliest client expiry</span><h3>${dateTime(due[1].Expires)}</h3>${act("link:" + f.Links.findIndex((l) => l.Ends.includes(due[0])), name(due[0].Chain) + " · " + esc(due[0].Client) + " ↗")}<p>${workerState(due[0]) === "Running" ? "Refresh due " + dateTime(due[1].Refresh) : "Refresh unconfirmed"}</p></section>`
+    : "";
+  return (
+    report() +
+    `<div class="spread"><section><div class="sectionHead"><h2>Transfer routes</h2>${act("tab:2", "Channel details ↗")}</div><div class="lane key"><span>Endpoints</span><span class="env">Network</span><span>State</span><span class="num">Pending</span><span></span></div>${rows || empty("Waiting for the first channel scan")}</section>
+ <aside><div class="sectionHead"><h2>Readers</h2>${act("tab:1", "Inspect ↗")}</div><div class="key reader"><span>Network</span><span>Latest block</span></div>${readerList}${clients}</aside></div>
+ <div class="below">${attention()}<details><summary>Network map</summary>${topology()}</details></div>`
+  );
+}
+function maintenance(e) {
+  if (!test(e.Chain)) return "";
+  const w = worker(e);
+  return (
+    row("Automatic relay", esc(workerState(e))) +
+    (w ? row("State source", "P2P headers · RPC proofs") : "") +
+    (!w
+      ? ""
+      : (w.Error ? `<p class="warn">${esc(w.Error)}</p>` : "") +
+        row("Last check", ago(w.Checked)) +
+        row("Refresh due", w.LastTx ? dateTime(w.Refresh) : "Unconfirmed") +
+        row("Trust expires", dateTime(w.Expires)) +
+        row("Fee wallet", esc(w.Address)) +
+        row("Last client update", esc(w.LastTx) || "Unconfirmed"))
+  );
+}
+
 function topology() {
   const pos = {},
     group = [nodes.filter((n) => !test(n.ID)), nodes.filter((n) => test(n.ID))],
@@ -149,6 +321,16 @@ function attention() {
       issues(l) === "Expired" ? "red" : "warn",
     );
   }
+  for (const l of links.filter(
+    (l) =>
+      test(l.Ends[0].Chain) && issues(l) === "Active" && !good(routeState(l)),
+  ))
+    add(
+      "link:" + f.Links.indexOf(l),
+      "!",
+      pair(...l.Ends.map((e) => e.Chain)),
+      esc(routeState(l)),
+    );
   const count = packets.filter(
     (p) =>
       p.State === "Relay acknowledgement" || p.State === "Receive or timeout",
@@ -178,7 +360,7 @@ function attention() {
     );
   return card(
     "Operator queue",
-    list.slice(0, 4).join("") || empty("No active alerts"),
+    list.slice(0, 4).join("") || empty("No packet or reader alerts"),
     badge(f.Enabled ? "Approval required" : "Observe only", "dim"),
   );
 }
@@ -263,6 +445,17 @@ function render() {
   nodes = f.Nodes.filter((n) => matches(n.ID));
   links = f.Links.filter((l) => matches(l.Ends[0].Chain));
   packets = links.flatMap((l) => l.Pending || []);
+  const focus = document.activeElement;
+  const focusKey = focus?.dataset?.act;
+  const focusId = focus?.id;
+  $("open").hidden = !f.Pairs.length;
+  $("access").textContent = f.Enabled ? "Operator access" : "Console read only";
+  $("dateline").textContent =
+    new Date(f.At).toLocaleDateString("en-US", {
+      weekday: "long",
+      month: "long",
+      day: "numeric",
+    }) + " · ICS-20";
   $("title").textContent = titles[tab];
   $("open").disabled = !f.Pairs.length;
   $("tabs").innerHTML =
@@ -279,13 +472,16 @@ function render() {
       )
       .join("") + '<div class="spacer"></div>';
   $("updated").textContent = "Updated " + clock(f.At);
-  let body = "",
-    ready = links.flatMap((l) => l.Directions.filter((d) => d.ready)),
-    sent = ready.reduce((a, d) => a + d.sent, 0),
-    timed = ready.reduce((a, d) => a + d.timed, 0);
-  const filters = `<div class="filters"><select id="scope" aria-label="Network group">${["All networks", "Mainnets", "Testnets"].map((s) => `<option ${scope === s ? "selected" : ""}>${s}</option>`).join("")}</select>${tab === 3 ? `<input type="search" id="search" placeholder="Chain, sequence or state" aria-label="Find a packet" value="${esc(search)}">` : ""}</div>`;
-  if (tab === 0)
-    body = `<div class="stats">${stat(0, "Streamers", nodes.filter((n) => !n.Problem).length + " <small>/ " + nodes.length + "</small>", "Reporting fresh data")}${stat(1, "Active paths", links.filter((l) => issues(l) === "Active").length + " <small>/ " + links.length + "</small>", "Both clients active · complete scan")}${stat(2, "Recent sends", ready.length ? sent : "—", timed + " matched deliveries")}${stat(3, "Outstanding", links.length ? packets.length + (links.some((l) => !l.Open || l.Issues?.length) ? "+" : "") : "—", "Source commitments")}</div><div class="grid">${topology()}${attention()}</div>${channelList()}`;
+  let body = "";
+  const filters =
+    tab === 3
+      ? `<input type="search" id="search" placeholder="Chain, sequence or state" aria-label="Find a packet" value="${esc(search)}">`
+      : "";
+  $("group").innerHTML =
+    tab === 4
+      ? ""
+      : `<select id="scope" aria-label="Network group">${["All networks", "Mainnets", "Testnets"].map((s) => `<option ${scope === s ? "selected" : ""}>${s}</option>`).join("")}</select>`;
+  if (tab === 0) body = watch();
   if (tab === 1)
     body = card(
       "Streamers",
@@ -347,6 +543,15 @@ function render() {
       ),
     );
   $("view").innerHTML = (tab !== 4 ? filters : "") + body;
+  $("tabs").querySelector(".on")?.setAttribute("aria-current", "page");
+  if (focusKey || focusId === "scope") {
+    const el = focusKey
+      ? Array.from(document.querySelectorAll("[data-act]")).find(
+          (e) => e.dataset.act === focusKey && e.className === focus.className,
+        )
+      : $("scope");
+    (el || $("tabs").querySelector(".on"))?.focus({ preventScroll: true });
+  }
   if ($("scope"))
     $("scope").onchange = (e) => {
       scope = e.target.value;
@@ -384,6 +589,7 @@ function action(key) {
     $("panel").close();
     tab = i;
     render();
+    $("tabs").querySelector(".on")?.focus({ preventScroll: true });
     return;
   }
   if (kind === "node") {
@@ -429,7 +635,8 @@ function action(key) {
     panel(
       "ICS-20 / UNORDERED",
       pair(...l.Ends.map((e) => e.Chain)),
-      health(l) +
+      row("Channel clients", health(l)) +
+        row("Route", esc(routeState(l))) +
         l.Ends.map((e, j) => {
           let d = l.Directions[j];
           return (
@@ -441,6 +648,7 @@ function action(key) {
             row("Light client", esc(e.Client) || "—") +
             row("Client status", esc(e.Status || e.Problem)) +
             row("Trusted height", esc(e.ClientHeight) || "—") +
+            maintenance(e) +
             (d.ready
               ? row(
                   "Sent / received / ack",
@@ -649,11 +857,13 @@ document.addEventListener("click", (e) => {
 });
 document.addEventListener("keydown", (e) => {
   if (
-    e.key === "Enter" &&
+    (e.key === "Enter" || e.key === " ") &&
     ["tr", "g"].includes(e.target.tagName.toLowerCase()) &&
     e.target.dataset.act
-  )
+  ) {
+    e.preventDefault();
     action(e.target.dataset.act);
+  }
 });
 $("open").onclick = () => action("new");
 $("close").onclick = () => $("panel").close();
@@ -669,6 +879,7 @@ async function refresh() {
     if (!r.ok) throw Error();
     const data = await r.json();
     if ($("panel").open || busy) return;
+    disconnected = Date.now() - Date.parse(data.At) > 20000;
     f = data;
     render();
     $("notice").textContent =
@@ -676,6 +887,8 @@ async function refresh() {
         ? "Reader data is stale. Recheck before taking action."
         : "";
   } catch {
+    disconnected = true;
+    render();
     $("notice").textContent =
       "Console unavailable · showing the last successful refresh.";
   }
