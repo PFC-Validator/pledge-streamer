@@ -50,3 +50,5 @@ CREATE TABLE IF NOT EXISTS tla_shadow.baselines(
 );
 CREATE INDEX IF NOT EXISTS tla_baseline_time ON tla_shadow.baselines(incarnation,block_time);
 CREATE INDEX IF NOT EXISTS tla_observation_time ON tla_shadow.checkpoints(incarnation,block_time);
+CREATE INDEX IF NOT EXISTS tla_callback_window ON tla_shadow.flows(incarnation,observed_at)
+ WHERE kind='asset/update_rewards_callback';

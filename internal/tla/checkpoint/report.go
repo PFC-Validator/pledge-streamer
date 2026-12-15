@@ -38,7 +38,7 @@ func change(start, end *Pool, s Checkpoint, p0, p1 *big.Rat) movement {
 type laneReport struct {
 	Applied, PreviousApplied json.RawMessage
 	DistributionChanged      bool
-	CallbackCount            int
+	BudgetWindow             *rewardWindow
 	EstimatedWeeklyLuna      *string
 	Pools                    map[string]poolReport
 	Movement                 map[string]map[string]movement
@@ -107,7 +107,7 @@ func publish(ctx context.Context, conn *pgx.Conn, id, target int64) (int64, erro
 		if s.Height != h || !s.Time.After(from) {
 			return errors.New("invalid checkpoint interval")
 		}
-		out := report{Version: tla.ReportVersion, Height: h, AfterHeight: lo, Hash: s.Hash, Time: s.Time, AfterTime: from, Gauge: s.Gauge, PreviousGauge: prior.Gauge, Model: "Closing reserve ratios and Creda supply indices. One quoted leg assumes equal reserve values. USDC.inj at par. Interval callbacks at closing connector rates extrapolated to seven days. Gross annualized estimates, not realized returns.", Groups: map[string]laneReport{}, Gaps: append([]string{}, s.Gaps...)}
+		out := report{Version: tla.ReportVersion, Height: h, AfterHeight: lo, Hash: s.Hash, Time: s.Time, AfterTime: from, Gauge: s.Gauge, PreviousGauge: prior.Gauge, Model: "Closing reserve ratios and Creda supply indices. One quoted leg assumes equal reserve values. USDC.inj at par. Trailing callback-to-callback run rate using closing connector rates over up to seven days. Gross annualized estimates, not realized returns.", Groups: map[string]laneReport{}, Gaps: append([]string{}, s.Gaps...)}
 		err = tx.QueryRow(ctx, `SELECT coalesce(jsonb_agg(jsonb_build_object('height',height,'time',observed_at,'tx',encode(tx_hash,'hex'),'index',event_index,'group',lane,'asset',asset,'wallet',wallet,'kind',kind,'units',lp::text,'shares',shares::text,'claimed',claimed::text,'attributes',attributes) ORDER BY height,tx_index,event_index),'[]') FROM tla_shadow.flows WHERE incarnation=$1 AND height>$2 AND height<=$3`, id, lo, h).Scan(&out.Flows)
 		if err != nil {
 			return err
@@ -144,32 +144,19 @@ func publish(ctx context.Context, conn *pgx.Conn, id, target int64) (int64, erro
 		for key, prev := range baselines {
 			earlier[key] = markets(prev)
 		}
-		callbacks := map[string][]string{}
-		applied := map[string]bool{}
-		var flows []struct {
-			Group, Kind string
-			Attributes  []struct{ Key, Value string }
-		}
-		if err = json.Unmarshal(out.Flows, &flows); err != nil {
+		history, err := samples(ctx, tx, id, s)
+		if err != nil {
 			return err
 		}
-		for _, f := range flows {
-			switch f.Kind {
+		applied := map[string]bool{}
+		var events []struct{ Group, Kind string }
+		if err = json.Unmarshal(out.Flows, &events); err != nil {
+			return err
+		}
+		for _, event := range events {
+			switch event.Kind {
 			case "asset/set_asset_reward_distribution", "asset/set_reward_distribution", "asset/update_reward_distribution":
-				applied[f.Group] = true
-			}
-			if f.Kind != "asset/update_rewards_callback" {
-				continue
-			}
-			found := false
-			for _, kv := range f.Attributes {
-				if kv.Key == "rewards" {
-					callbacks[f.Group] = append(callbacks[f.Group], kv.Value)
-					found = true
-				}
-			}
-			if !found {
-				callbacks[f.Group] = append(callbacks[f.Group], "")
+				applied[event.Group] = true
 			}
 		}
 		for _, name := range groups {
@@ -177,7 +164,7 @@ func publish(ctx context.Context, conn *pgx.Conn, id, target int64) (int64, erro
 			w := weights(g)
 			oldWeights := prior.Groups[name].Distribution
 			changed := applied[name] || !bytes.Equal(oldWeights, g.Distribution)
-			budget := weekly(g, callbacks[name], int64(s.Time.Sub(from).Seconds()))
+			budget, window := runRate(g, history[name], s.Time)
 			if changed {
 				budget = nil
 				out.Gaps = append(out.Gaps, name+" applied distribution changed during interval")
@@ -188,7 +175,7 @@ func publish(ctx context.Context, conn *pgx.Conn, id, target int64) (int64, erro
 			if w == nil {
 				out.Gaps = append(out.Gaps, name+" applied weights unavailable")
 			}
-			lane := laneReport{Applied: g.Distribution, PreviousApplied: oldWeights, DistributionChanged: changed, CallbackCount: len(callbacks[name]), EstimatedWeeklyLuna: decimal(budget), Pools: map[string]poolReport{}, Movement: map[string]map[string]movement{}}
+			lane := laneReport{Applied: g.Distribution, PreviousApplied: oldWeights, DistributionChanged: changed, BudgetWindow: window, EstimatedWeeklyLuna: decimal(budget), Pools: map[string]poolReport{}, Movement: map[string]map[string]movement{}}
 			for asset, p := range g.Pools {
 				quote := book.unit(asset, p)
 				row, e := valuePool(p, quote, w[asset], budget)
@@ -201,7 +188,11 @@ func publish(ctx context.Context, conn *pgx.Conn, id, target int64) (int64, erro
 				}
 				for key, prev := range baselines {
 					old := prev.Groups[name].Pools[asset]
-					if old == nil || prev.Groups[name].Contract != g.Contract || (old.Pair != "" && p.Pair != "" && old.Pair != p.Pair) {
+					if old == nil {
+						out.Gaps = append(out.Gaps, key+" absent at baseline "+name+" "+asset)
+						continue
+					}
+					if prev.Groups[name].Contract != g.Contract || (old.Pair != "" && p.Pair != "" && old.Pair != p.Pair) {
 						out.Gaps = append(out.Gaps, key+" changed pool "+name+" "+asset)
 						continue
 					}
