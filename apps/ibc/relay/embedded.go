@@ -10,6 +10,7 @@ import (
 	"log"
 	"net/http"
 	"os"
+	"strconv"
 	"sync"
 	"time"
 
@@ -22,6 +23,7 @@ import (
 	rpc "github.com/cometbft/cometbft/rpc/client"
 	ct "github.com/cometbft/cometbft/rpc/core/types"
 	cm "github.com/cometbft/cometbft/types"
+	host "github.com/cosmos/ibc-go/v8/modules/core/24-host"
 )
 
 // Embedded uses the Pledge-2 host's existing block store, state and mempool.
@@ -290,4 +292,39 @@ func CheckEmbedded(ctx context.Context, dir string) error {
 		last = height
 	}
 	return nil
+}
+
+// FindCommitted distinguishes a just-written commitment from lost history.
+// A recovery hint comes from latest state, which can be ahead of the last
+// result height covered by a signed header. Leave that packet pending.
+func (n *Embedded) FindCommitted(ctx context.Context, hint ibc.Event) (ibc.Event, error) {
+	height := n.state().ProofHeight
+	ev, missing := n.Find(hint)
+	if missing == nil || hint.Height != 0 || height < 1 {
+		return ev, missing
+	}
+	seq, err := strconv.ParseUint(hint.Sequence, 10, 64)
+	if err != nil || seq == 0 {
+		return hint, missing
+	}
+	var key []byte
+	switch hint.Kind {
+	case ibc.Send:
+		key = host.PacketCommitmentKey("transfer", hint.Src.Channel, seq)
+	case ibc.WriteAck:
+		key = host.PacketAcknowledgementKey("transfer", hint.Dst.Channel, seq)
+	default:
+		return hint, missing
+	}
+	q, err := n.ABCIQueryWithOptions(ctx, "/store/ibc/key", key, rpc.ABCIQueryOptions{Height: height})
+	if err != nil {
+		return hint, err
+	}
+	if q.Response.Code != 0 || q.Response.Height != height || !bytes.Equal(q.Response.Key, key) {
+		return hint, errors.New("invalid embedded recovery state")
+	}
+	if len(q.Response.Value) == 0 {
+		return hint, ErrWait
+	}
+	return hint, missing
 }
