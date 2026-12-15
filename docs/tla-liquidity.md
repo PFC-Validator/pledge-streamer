@@ -79,10 +79,47 @@ psql "$DATABASE_URL" -c 'SELECT * FROM tla_shadow.ranges ORDER BY lower_height D
 
 Import in ascending height order. A repeated identical file is harmless. Conflicts, out-of-order inserts and block hash or time mismatches stop the import. Each pair of unchanged registry observations bounds one interval, open at the lower height and closed at the upper. The indexer commits at most 1,000 blocks per transaction. A missing or incompletely indexed block, missing transaction, ambiguous relevant attribute or changed registry stops that interval and records a gap. Rerun after archive repair. A changed registry needs intermediate checkpoints and a separate rebuilt shadow schema to narrow the boundary. Matching endpoint registries cannot exclude an intervening change that was reversed. No flows are inferred before the first or after the latest checkpoint.
 
-`tla_shadow.checkpoints` keeps the source data, including applied rewards and votes. `pools` stores integer direct and amplified holder positions and residuals. `flows` identifies each successful transaction event once, retaining original attributes. A claim with multiple or absent asset identifiers stays at wallet level. LP movement, reward updates and observed reserve changes are distinct. USD valuations, historical token prices, weekly earning estimates and full per-block Wasm write capture remain separate follow-up work. Keep these shadow tables outside production until retention, monitoring, provider availability and historical parity are verified.
+`tla_shadow.checkpoints` keeps the source data, including applied rewards and votes. `pools` stores integer direct and amplified holder positions and residuals. `flows` identifies each successful transaction event once, retaining original attributes. A claim with multiple or absent asset identifiers stays at wallet level. LP movement, reward updates and observed reserve changes are distinct. The optional shadow report below derives spot valuations and gross estimates. Full per-block Wasm write capture remains separate. Keep these shadow tables outside production until retention, monitoring, provider availability and historical parity are verified.
 
 ### Reader impact
 
 Meridian currently seeds a bank-only profile. Its Phoenix capture listener hashes the sorted store list into the journal path and limits a block to 100,000 writes and 8 MiB before encoding. The archive source envelope allows 24 MiB. Adding the entire Wasm store would change profile identity and risk losing bank continuity. This collector leaves that path untouched. A future in-process listener needs a separate, metered contract-prefix journal and a measured high-water mark for backlog and disk before activation.
 
 For the PostgreSQL integration test, point `TLA_EMPTY_TEST_DATABASE` at a disposable empty PostgreSQL database and run `go test -race ./internal/tla/... ./cmd/tla-checkpoint ./cmd/tla-index`. The test installs the shadow schema only there and uses temporary archive tables.
+
+## Running the shadow projection
+
+The scheduled process reads a read-only mount of the existing collector directory. Use one worker per incarnation. The database must be the verified Phoenix archive. Install projection.sql as a schema owner before granting the runtime role access.
+
+```sh
+tla-index -incarnation 1 -dir /data/tla-shadow -reports -batches 24
+```
+
+The runner checks the last observation again before appending newer files. A repaired file takes precedence only for an incomplete original with matching height, hash and timestamp and zero remaining gaps. Do not move a corrected file into an already imported sequence. The worker fails on conflicting observations. The archive worker fills block gaps. On retry, the indexer resumes the first incomplete interval. Monitor through_height, gap and the last published report independently. A pending observation is not evidence of flow coverage.
+
+For sparse history, collect a reference at a retained height using the same collector. The following commands verify it against the canonical archive and rebuild a report atomically. Reference observations never advance event coverage. A missing canonical block must first be backfilled. A pruned application version requires a historical LCD or deterministic replay.
+
+```sh
+tla-index -incarnation 1 -baseline "$REFERENCE" -rebuild "$CLOSED_HEIGHT"
+```
+
+Set PLEDGE_TLA_SHADOW=1 only on the Phoenix archive API. The new query returns JSON in a nullable String. Omit height for the latest complete interval. A missing or disabled report returns null. The existing external feed is independent.
+
+```graphql
+query Parity($height: Int) {
+  tlaLiquidity { asOf digest }
+  tlaLiquidityShadow(height: $height)
+}
+```
+
+Version 1 keeps raw quantities as decimal strings. Read Groups by staking group, then Pools by the full CW20 or native asset key. Positions splits Direct and Amplified. Unattributed retains integer residuals. Flows covers (AfterHeight, Height] and preserves transaction and event identity. A null asset on a claim means wallet-level only. Claimed quantities stay in raw reward units.
+
+Movement uses the closest observation at or up to two hours before each 30 or 90 day target. StartTime and StartHeight identify the actual reference. StartPositions supports per-holder comparisons. DeltaUnits is net stake movement including any non-deposit adjustments. FlowULuna uses that change at the opening unit quote. RepricingULuna uses ending quantity times the unit price change. Only the event list establishes individual transactions. No available baseline means an explicit gap.
+
+LunaUSD uses the stable LUNA/USDC.inj reserve ratio assuming a one-dollar stablecoin. ULunaPerUnit is a spot estimate. PriceSource identifies the method and contract addresses. Direct LUNA pairs value both sides at the reserve spot ratio. For other pairs, the worker prices each available leg from the direct market with the largest LUNA reserve at the same height. Two priced legs are added. A single priced leg assumes equal reserve values and is marked one_market_equal_value. Creda receipts use the validated supply index and a quote for the underlying denom. Prices always use atomic units. Concentrated or non-constant-product pools, thin markets, stale rates and stablecoin depegs can skew results. Missing prices stay null.
+
+BudgetWindow identifies the observed callback interval for each group. Use successful receipt callbacks over the preceding seven days. The first callback establishes the opening time. Its payment is excluded because its earning period started earlier. The worker divides later payments by elapsed time between the first and last callbacks and extrapolates to a week using the closing connector share and LST rates. A single observation, a last sample older than one day, unknown payment units or missing rates leave estimates null. Short windows can be volatile. Applied distributions allocate the run rate by pool, then integer positions by holder. Gross simple APR annualizes that estimate against closing stake value. Residuals receive no credit.
+
+The gauge period and applied weights change independently. Compare PreviousGauge and Gauge as well as PreviousApplied and Applied. A distribution update suppresses the interval's weekly estimates, including a repeated application with identical endpoint weights. In the Phoenix replay the gauge had reached period 215 by height 24,185,523. All four staking contracts applied their new distributions at 24,185,524. The parser now includes asset/set_asset_reward_distribution. Use a fresh shadow replay for intervals indexed before this parser change. Rebuilding a report reads its already projected flows.
+
+Before switching any consumer, compare price assumptions, budgets and period boundaries against the published documents. This field has its own contract and does not automatically replace the published documents.

@@ -39,6 +39,7 @@ type Checkpoint struct {
 type Group struct {
 	Contract                string
 	Connector, Distribution json.RawMessage
+	ConnectorState          json.RawMessage `json:",omitempty"`
 	Pools                   map[string]*Pool
 }
 type Pool struct {
@@ -61,6 +62,22 @@ type client struct {
 }
 
 func (c *client) get(path string, out any) error {
+	for retry := 0; ; retry++ {
+		err := c.attempt(path, out)
+		if !errors.Is(err, errRate) || retry >= 3 {
+			return err
+		}
+		select {
+		case <-c.ctx.Done():
+			return c.ctx.Err()
+		case <-time.After(time.Second << (retry + 1)):
+		}
+	}
+}
+
+var errRate = errors.New("LCD HTTP 429")
+
+func (c *client) attempt(path string, out any) error {
 	if err := c.limit.Wait(c.ctx); err != nil {
 		return err
 	}
@@ -78,6 +95,9 @@ func (c *client) get(path string, out any) error {
 		return err
 	}
 	defer r.Body.Close()
+	if r.StatusCode == http.StatusTooManyRequests {
+		return errRate
+	}
 	if r.StatusCode != 200 {
 		return fmt.Errorf("LCD HTTP %d", r.StatusCode)
 	}
@@ -249,6 +269,9 @@ func (c *client) group(s *Checkpoint, name string) error {
 	}
 	if e := c.smart(s.Registry["CONNECTOR__"+name], `{"config":{}}`, &g.Connector); e != nil {
 		return e
+	}
+	if e := c.smart(s.Registry["CONNECTOR__"+name], `{"state":{}}`, &g.ConnectorState); e != nil {
+		s.Gaps = append(s.Gaps, "connector state "+name+": "+e.Error())
 	}
 	return c.scan(a, "shares", func(k []byte, v json.RawMessage) error {
 		user, id, e := split(k)

@@ -16,6 +16,8 @@ const querySDL = `
 type Query {
 ` + archiveFields + reportFields + governanceFields + historyFields + `
  tlaLiquidity: TLALiquidity
+ tlaLiquidityShadow(height: Int): String
+ tlaRewards(height: Int): TLARewards
  block(height: Int): Block
  blocks(limit: Int, before: Int): [Block!]!
  transaction(hash: String!): Transaction
@@ -35,6 +37,7 @@ type Subscription {
 }
 `
 const objectSDL = `
+type TLARewards { height: Int!, asOf: String!, lunaUSD: String, theoreticalWeeklyLuna: String, theoreticalWeeklyUSD: String, observedWeeklyLuna: String, observedWeeklyUSD: String, claimedLuna: String, afterHeight: Int, throughHeight: Int, after: String, through: String, intervals: Int! }
 type TLALiquidity { thenNow: String!, current: String, earning: String, source: String!, asOf: String!, builtAt: String!, coverage: String!, digest: String!, gaps: [String!]!, estimates: String }
 type Block { height: Int!, hash: String!, time: String!, proposer: String!, txCount: Int!, header: String, lastCommit: String, blockResults: String, txs: [String!] }
 type Transaction { height: Int!, index: Int!, hash: String!, code: String!, gasWanted: String!, gasUsed: String!, blockTime: String, memo: String, rawTx: String, result: String, messages: [Message!], roles: [String!], cursor: String }
@@ -55,7 +58,12 @@ func Historical(db *pgxpool.Pool, id int64) (*graphql.Schema, error) {
 
 // HistoricalWithSnapshots enables an optional local Phoenix snapshot file.
 func HistoricalWithSnapshots(db *pgxpool.Pool, id int64, path string) (*graphql.Schema, error) {
-	root := &Root{db: db, id: id, tla: &tla.Cache{Path: path}}
+	return HistoricalWithShadow(db, id, path, false)
+}
+
+// HistoricalWithShadow opts a verified Phoenix lane into parallel read-only reports.
+func HistoricalWithShadow(db *pgxpool.Pool, id int64, path string, enabled bool) (*graphql.Schema, error) {
+	root := &Root{db: db, id: id, tla: &tla.Cache{Path: path}, shadow: enabled}
 	return graphql.ParseSchema("schema { query: Query }\n"+querySDL+objectSDL, &schemaRoot{root}, limits()...)
 }
 
@@ -145,6 +153,7 @@ func (s *stream[T]) active() bool { s.mu.Lock(); defer s.mu.Unlock(); return len
 func (r *QueryResolver) TlaLiquidity() *tla.View { return r.tla.Load() }
 
 type Root struct {
+	shadow   bool
 	tla      *tla.Cache
 	db       *pgxpool.Pool
 	id       int64

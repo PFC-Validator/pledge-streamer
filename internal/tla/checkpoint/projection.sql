@@ -34,3 +34,21 @@ CREATE TABLE IF NOT EXISTS tla_shadow.ranges(
  PRIMARY KEY(incarnation,lower_height),
  CHECK (lower_height<=through_height AND through_height<=upper_height)
 );
+
+-- Each report is an immutable parity observation. A new model gets a new version.
+CREATE TABLE IF NOT EXISTS tla_shadow.reports(
+ incarnation bigint NOT NULL, version integer NOT NULL, height bigint NOT NULL,
+ report jsonb NOT NULL,
+ PRIMARY KEY(incarnation,version,height),
+ FOREIGN KEY(incarnation,height) REFERENCES tla_shadow.checkpoints ON DELETE CASCADE
+);
+-- Sparse reference observations do not confer event coverage.
+CREATE TABLE IF NOT EXISTS tla_shadow.baselines(
+ incarnation bigint NOT NULL, height bigint NOT NULL,
+ block_time timestamptz NOT NULL, observation jsonb NOT NULL,
+ PRIMARY KEY(incarnation,height)
+);
+CREATE INDEX IF NOT EXISTS tla_baseline_time ON tla_shadow.baselines(incarnation,block_time);
+CREATE INDEX IF NOT EXISTS tla_observation_time ON tla_shadow.checkpoints(incarnation,block_time);
+CREATE INDEX IF NOT EXISTS tla_callback_window ON tla_shadow.flows(incarnation,observed_at)
+ WHERE kind='asset/update_rewards_callback';
