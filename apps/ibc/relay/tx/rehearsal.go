@@ -133,3 +133,14 @@ func SubmitMaintenance(ctx context.Context, rpc RPC, cfg Config, msgs []sdk.Msg,
 	}
 	return submitPacked(ctx, rpc, cfg, n, packed, nil, record)
 }
+
+// Retain the conservative allowance for small or first-account operations.
+// For large validator sets a full 2x margin can reject a 1M gas update
+// even when 50% plus 100k fits. The caller still enforces both ceilings,
+// and repeats simulation with the exact fee before signing.
+func testGasLimit(used, limit uint64) uint64 {
+	if full := used*2 + 100_000; full <= limit {
+		return full
+	}
+	return used + (used+1)/2 + 100_000
+}

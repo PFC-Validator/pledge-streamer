@@ -237,7 +237,7 @@ func submitPacked(ctx context.Context, rpc RPC, cfg Config, n network, packed []
 	// Rehearsal nodes can understate gas for account initialization and store writes.
 	// Keep both ceilings and the exact-fee simulation, including for new accounts.
 	if record != nil {
-		out.GasLimit = out.GasUsed*2 + 100000
+		out.GasLimit = testGasLimit(out.GasUsed, cfg.MaxGas)
 	}
 	if out.GasLimit > cfg.MaxGas {
 		return out, errors.New("adjusted gas exceeds limit")
