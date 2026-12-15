@@ -4,7 +4,7 @@ WORKDIR /src
 COPY go.mod go.sum ./
 RUN go mod download
 COPY . .
-RUN CGO_ENABLED=0 GOWORK=off go build -mod=readonly -trimpath -o /out/ ./cmd/tla-index ./cmd/tla-checkpoint ./cmd/archive-api
+RUN CGO_ENABLED=0 GOWORK=off go build -mod=readonly -trimpath -o /out/ ./cmd/tla-index ./cmd/tla-baselines ./cmd/tla-checkpoint ./cmd/archive-api
 FROM scratch
 COPY --from=build /etc/ssl/certs/ca-certificates.crt /etc/ssl/certs/ca-certificates.crt
 COPY --from=build /out/ /bin/

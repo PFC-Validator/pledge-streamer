@@ -210,6 +210,40 @@ func (c *client) scan(a, namespace string, fn func([]byte, json.RawMessage) erro
 
 type asset struct{ CW20, Native string }
 
+func newClient(ctx context.Context, lcd string, perSec int) *client {
+	return &client{ctx: ctx, base: strings.TrimRight(lcd, "/"), http: &http.Client{Timeout: 16 * time.Second, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}, limit: rate.NewLimiter(rate.Limit(perSec), 1)}
+}
+
+// ReferenceHeight finds a Phoenix header no more than a minute before target.
+// The average block time is only a search hint. The actual header decides.
+func ReferenceHeight(ctx context.Context, lcd string, height int64, end, target time.Time) (int64, error) {
+	c := newClient(ctx, lcd, 1)
+	return locate(height, end, target, c.block)
+}
+
+func locate(height int64, end, target time.Time, block func(int64) (Checkpoint, error)) (int64, error) {
+	const spacing = 5800 * time.Millisecond
+	if !target.Before(end) || end.Sub(target) > 91*24*time.Hour {
+		return 0, errors.New("invalid reference window")
+	}
+	h := height - int64(end.Sub(target)/spacing)
+	for n := 0; n < 12 && h > 0 && h < height; n++ {
+		b, err := block(h)
+		if err != nil {
+			return 0, err
+		}
+		diff := target.Sub(b.Time)
+		if diff >= 0 && diff <= time.Minute {
+			return h, nil
+		}
+		h += int64(diff / spacing)
+		if diff < 0 {
+			h--
+		}
+	}
+	return 0, errors.New("no Phoenix block within reference window")
+}
+
 func (a asset) id() string {
 	if a.CW20 != "" && a.Native == "" {
 		return "cw20:" + a.CW20
@@ -382,7 +416,7 @@ func (c *client) reserves(id string, p *Pool) error {
 	return c.smart(p.Pair, `{"pool":{}}`, &p.Reserves)
 }
 func Collect(ctx context.Context, lcd string, height int64, perSec int) (Checkpoint, error) {
-	c := client{ctx: ctx, base: strings.TrimRight(lcd, "/"), http: &http.Client{Timeout: 16 * time.Second, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}, limit: rate.NewLimiter(rate.Limit(perSec), 1)}
+	c := newClient(ctx, lcd, perSec)
 	s, e := c.block(height)
 	if e != nil {
 		return s, e
