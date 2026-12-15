@@ -1,5 +1,7 @@
 # IBC transfer observer
 
+For packet delivery see the separate [IBC relay worker](ibc-relay.md).
+
 Enable this optional Go app on the existing committed block feed. No additional RPC connection, chain SDK, wallet, outbound relay or signer is required. It can run alongside a primary signal detector and Wasm generators.
 
 Pass `--ibc-routes routes.json` to the Streamer CLI or set `reader.Config.IBCRoutes` when embedding. The routes file is an array with at most 64 entries. Supply the same route to both chains and verify its channel pair independently.

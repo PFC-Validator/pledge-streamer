@@ -61,7 +61,7 @@ Operators install up to eight modules via absolute file paths and SHA-256 digest
 
 ## Observe IBC transfers
 
-The optional [IBC app](docs/ibc.md) tracks transfer sends, receipts, acknowledgements and timeouts on the committed feed. Compare both ends of a channel to measure delivery and model alternative timing without signing.
+The optional [IBC app](docs/ibc.md) tracks transfer sends, receipts, acknowledgements and timeouts on the committed feed. Compare both ends of a channel to measure delivery and model alternative timing without signing. The [per-chain relay worker](docs/ibc-relay.md) verifies proofs, updates clients and supports locally signed delivery, acknowledgement and timeout transactions.
 
 ## Archive and query
 
