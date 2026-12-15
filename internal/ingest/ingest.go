@@ -5,11 +5,13 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"slices"
 	"sync"
 	"time"
 
-	"github.com/PFC-Validator/pledge-streamer/internal/comet"
+	"github.com/PFC-Validator/pledge-streamer/comet"
 	"github.com/PFC-Validator/pledge-streamer/internal/store"
+	"github.com/PFC-Validator/pledge-streamer/internal/txwire"
 )
 
 type blockSource interface {
@@ -34,6 +36,7 @@ type Job struct {
 	incarnationID int64
 	workers       int
 	batch         int64
+	oldestFirst   bool
 }
 
 func New(rpc blockSource, db blockStore, incarnationID int64, workers int, batch int64) Job {
@@ -65,6 +68,12 @@ func MissingRanges(from, to int64, covered []store.Range) []store.Range {
 	return missing
 }
 
+// OldestFirst returns a copy that fills missing ranges in ascending order.
+func (j Job) OldestFirst() Job {
+	j.oldestFirst = true
+	return j
+}
+
 func (j Job) Backfill(ctx context.Context, from, to int64) error {
 	covered, err := j.db.Coverage(ctx, j.incarnationID)
 	if err != nil {
@@ -72,25 +81,35 @@ func (j Job) Backfill(ctx context.Context, from, to int64) error {
 	}
 	total := int64(0)
 	loggedAt := time.Now()
-	for _, gap := range MissingRanges(from, to, covered) {
-		for high := gap.End; high >= gap.Start; {
+	gaps := MissingRanges(from, to, covered)
+	if j.oldestFirst {
+		slices.Reverse(gaps)
+	}
+	for _, gap := range gaps {
+		first, last, step := gap.End, gap.Start, int64(-1)
+		if j.oldestFirst {
+			first, last, step = gap.Start, gap.End, 1
+		}
+		for {
 			if err := ctx.Err(); err != nil {
 				return err
 			}
-			low := max(gap.Start, high-j.batch+1)
-			fetched := j.fetch(ctx, high, low, -1)
+			// Clamp the stride before adding it at either end of the range.
+			distance := (last - first) * step
+			end := first + step*min(j.batch-1, distance)
+			fetched := j.fetch(ctx, first, end, step)
 			blocks := make([]store.Block, 0, len(fetched))
 			var fetchErr error
 			for k, item := range fetched {
 				if item.err == nil {
 					blocks = append(blocks, item.block)
 				} else if fetchErr == nil {
-					fetchErr = fmt.Errorf("backfill height %d: %w", high-int64(k), item.err)
+					fetchErr = fmt.Errorf("backfill height %d: %w", first+step*int64(k), item.err)
 				}
 			}
 			if len(blocks) > 0 {
 				if err := j.db.WriteBlocks(ctx, j.incarnationID, blocks); err != nil {
-					return fmt.Errorf("write backfill heights %d–%d: %w", low, high, err)
+					return fmt.Errorf("write backfill heights %d–%d: %w", min(first, end), max(first, end), err)
 				}
 				total += int64(len(blocks))
 			}
@@ -98,10 +117,13 @@ func (j Job) Backfill(ctx context.Context, from, to int64) error {
 				return fetchErr
 			}
 			if time.Since(loggedAt) >= 15*time.Second {
-				slog.Info("backfill progress", "incarnation_id", j.incarnationID, "lowest_height", low, "written", total)
+				slog.Info("backfill progress", "incarnation_id", j.incarnationID, "from_height", from, "to_height", to, "lowest_height", min(first, end), "highest_height", max(first, end), "written", total)
 				loggedAt = time.Now()
 			}
-			high = low - 1
+			if end == last {
+				break
+			}
+			first = end + step
 		}
 	}
 	slog.Info("backfill complete", "incarnation_id", j.incarnationID, "from_height", from, "to_height", to, "written", total)
@@ -234,7 +256,7 @@ func ProjectBlock(block comet.Block) store.Block {
 		Transactions: make([]store.Transaction, len(block.Transactions)),
 	}
 	for i, tx := range block.Transactions {
-		memo, messages := decodeTx(tx.Raw)
+		memo, messages := txwire.DecodeTx(tx.Raw)
 		out.Transactions[i] = store.Transaction{
 			Raw: tx.Raw, Code: uint32(tx.Code), GasWanted: tx.GasWanted,
 			GasUsed: tx.GasUsed, Memo: memo, Messages: messages,

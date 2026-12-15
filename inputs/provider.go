@@ -42,6 +42,7 @@ type View struct {
 	MaxAgeSeconds int    `json:"max_age_seconds"`
 }
 type observation struct {
+	latest time.Time       // newest row, independent of the age of the oldest
 	AsOf   time.Time       `json:"as_of"`
 	Height int64           `json:"height,omitempty"`
 	Data   json.RawMessage `json:"data"`
@@ -146,7 +147,7 @@ func (p *Provider) Snapshot(height int64, now time.Time) (json.RawMessage, error
 	defer p.mu.RUnlock()
 	for _, s := range p.sources {
 		v, ok := p.cache[s.name]
-		if !ok || v.AsOf.After(now) || now.Sub(v.AsOf) > s.age || v.Height > height {
+		if !ok || v.latest.After(now) || v.AsOf.After(now) || now.Sub(v.AsOf) > s.age || v.Height > height {
 			return nil, fmt.Errorf("input %q missing, stale or ahead of trigger", s.name)
 		}
 	}

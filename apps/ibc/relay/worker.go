@@ -1,0 +1,322 @@
+// Package relay is the per-chain ICS-20 execution worker for Streamer.
+// All signing is local to the chain receiving a message. Peers are read-only.
+package relay
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"log/slog"
+	"net/http"
+	"time"
+
+	"github.com/PFC-Validator/pledge-streamer/apps/ibc"
+	"github.com/PFC-Validator/pledge-streamer/apps/ibc/relay/tx"
+	"github.com/cosmos/cosmos-sdk/types/bech32"
+	"golang.org/x/sync/errgroup"
+)
+
+type Config struct {
+	IBCOnly     *IBCOnly          `json:"ibc_only,omitempty"`
+	Profile     string            `json:"profile,omitempty"`
+	Standby     bool              `json:"standby,omitempty"`
+	Chain       string            `json:"chain_id"`
+	Feed        string            `json:"feed"`
+	RPC         string            `json:"local_rpc"`
+	Mesh        Mesh              `json:"mesh"`
+	Peers       map[string]string `json:"peers"`
+	Routes      []ibc.Route       `json:"routes"`
+	Tx          *tx.Config        `json:"tx,omitempty"`
+	Journal     string            `json:"journal,omitempty"`
+	MaxAttempts int               `json:"max_attempts,omitempty"`
+}
+
+func (c Config) validate(live bool) (string, error) {
+	if c.IBCOnly != nil {
+		return "", c.validateOnly(live)
+	}
+	if c.Standby || c.Profile != "" || c.Chain == ibc.Pledge2Chain {
+		return "", c.validateStandby(live)
+	}
+	prefix := map[string]string{"phoenix-1": "terra", "injective-1": "inj", "secret-4": "secret", "osmosis-1": "osmo"}[c.Chain]
+	if prefix == "" || len(c.Peers) == 0 || len(c.Peers) > 3 || c.Mesh.Listen == "" {
+		return "", errors.New("missing supported local chain, peer or listen address")
+	}
+	if _, err := ibc.New(c.Chain, c.Routes); err != nil {
+		return "", err
+	}
+	for id, url := range c.Peers {
+		if id == c.Chain || id != "phoenix-1" && id != "osmosis-1" && id != "injective-1" && id != "secret-4" || !validEndpoint(url, false) {
+			return "", errors.New("invalid peer")
+		}
+		found := false
+		for _, r := range c.Routes {
+			if r.A.Chain == id && r.B.Chain == c.Chain || r.A.Chain == c.Chain && r.B.Chain == id {
+				found = true
+			}
+		}
+		if !found {
+			return "", errors.New("no local channel for peer")
+		}
+	}
+	if c.Tx == nil {
+		if live {
+			return "", errors.New("no broadcast account")
+		}
+		// A valid inert placeholder solely for constructing unsigned messages.
+		return bech32.ConvertAndEncode(prefix, make([]byte, 20))
+	}
+	if c.Tx.ChainID != c.Chain || c.Tx.Broadcast != live || !live && c.Tx.Signer != "" {
+		return "", errors.New("live flag, chain and signing policy must agree")
+	}
+	return c.Tx.Address, c.Tx.Validate()
+}
+
+type worker struct {
+	cfg    Config
+	signer string
+	local  *endpoint
+	peers  map[string]*endpoint
+	ledger *ledger
+}
+
+func Run(ctx context.Context, c Config, live bool) error {
+	signer, err := c.validate(live)
+	if err != nil {
+		return err
+	}
+	if c.IBCOnly != nil {
+		return runOnly(ctx, c)
+	}
+	if c.Standby {
+		return runStandby(ctx, c, false)
+	}
+	tlsConf, err := c.Mesh.config()
+	if err != nil {
+		return err
+	}
+	n, err := connect(c.Chain, c.RPC, c.Feed, nil)
+	if err != nil {
+		return err
+	}
+	w := &worker{cfg: c, signer: signer, local: n, peers: map[string]*endpoint{}}
+	for id, addr := range c.Peers {
+		peer, err := connect(id, addr, addr, tlsConf.Clone())
+		if err != nil {
+			return err
+		}
+		w.peers[id] = peer
+	}
+	if live {
+		w.ledger, err = openLedger(c.Journal, c.Chain, signer, c.MaxAttempts)
+		if err != nil {
+			return err
+		}
+		defer w.ledger.lock.Close()
+	}
+	srv := &http.Server{Addr: c.Mesh.Listen, TLSConfig: tlsConf, Handler: peerHandler(n, n.snapshot), ReadHeaderTimeout: 3 * time.Second, ReadTimeout: 5 * time.Second, WriteTimeout: 10 * time.Second, IdleTimeout: 30 * time.Second, MaxHeaderBytes: 16384}
+	g, run := errgroup.WithContext(ctx)
+	g.Go(func() error {
+		err := srv.ListenAndServeTLS("", "")
+		if errors.Is(err, http.ErrServerClosed) {
+			return nil
+		}
+		return err
+	})
+	g.Go(func() error { <-run.Done(); return srv.Close() })
+	g.Go(func() error { return w.loop(run) })
+	return g.Wait()
+}
+
+func paths(routes []ibc.Route, here, peer string) []ibc.Route {
+	var result []ibc.Route
+	for _, r := range routes {
+		if r.B.Chain == here {
+			r.A, r.B = r.B, r.A
+		}
+		if r.A.Chain == here && r.B.Chain == peer {
+			result = append(result, r)
+		}
+	}
+	return result
+}
+
+// Schedule only actions owned by this chain. Receiving a packet is the
+// destination worker's job. Both acknowledgement and timeout belong to source.
+func jobs(r ibc.Route, local, peer ibc.Snapshot) []Job {
+	var todo []Job
+	for _, x := range []struct {
+		kind string
+		s    ibc.Snapshot
+	}{{"recv", peer}, {"ack", peer}, {"timeout", local}} {
+		for i := len(x.s.Events) - 1; i >= 0; i-- {
+			j := Job{x.kind, x.s.Events[i]}
+			if !matches(j, r.A, r.B) {
+				continue
+			}
+			if terminal(j, local) || j.Kind == "timeout" && terminal(Job{"recv", j.Hint}, peer) {
+				continue
+			}
+			todo = append(todo, j)
+		}
+	}
+	return todo
+}
+func terminal(j Job, s ibc.Snapshot) bool {
+	for _, e := range s.Events {
+		if e.Src != j.Hint.Src || e.Dst != j.Hint.Dst || e.Sequence != j.Hint.Sequence {
+			continue
+		}
+		if j.Kind == "recv" && (e.Kind == ibc.Receive || e.Kind == ibc.WriteAck) || j.Kind != "recv" && (e.Kind == ibc.Acknowledge || e.Kind == ibc.Timeout) {
+			return true
+		}
+	}
+	return false
+}
+
+func (w *worker) attempt(ctx context.Context, r ibc.Route, j Job) error {
+	ctx, cancel := context.WithTimeout(ctx, 18*time.Second)
+	defer cancel()
+	msgs, err := Prepare(ctx, w.local, w.peers[r.B.Chain], r.A, r.B, j, w.signer)
+	if err != nil {
+		return err
+	}
+	if w.cfg.Tx == nil {
+		slog.Info("verified packet", "id", j.id(), "updates", len(msgs)-1)
+		return nil
+	}
+	result, err := tx.SubmitReserved(ctx, w.local, *w.cfg.Tx, msgs, func(res tx.Result) error {
+		if w.ledger == nil {
+			return errors.New("live ledger required")
+		}
+		return w.ledger.reserve(j.id(), res)
+	})
+	if l := w.ledger; l != nil && l.Pending == j.id() {
+		if result.TimeoutHeight != 0 {
+			l.Attempts[j.id()] = result
+		}
+		if saveErr := l.save(); saveErr != nil {
+			return saveErr
+		}
+	}
+	if err != nil {
+		return fmt.Errorf("transaction: %w", err)
+	}
+	slog.Info("packet transaction", "id", j.id(), "gas", result.GasLimit, "fee", result.Fee, "check_tx_accepted", result.Broadcast, "hash", result.Hash)
+	return nil
+}
+
+type mark struct {
+	next time.Time
+	done bool
+}
+
+func (w *worker) loop(ctx context.Context) error {
+	tick := time.NewTicker(350 * time.Millisecond)
+	defer tick.Stop()
+	state := map[string]mark{}
+	warned := map[string]time.Time{}
+	warn := func(key string, err error) {
+		if time.Since(warned[key]) > 30*time.Second {
+			slog.Warn("relay deferred", "path", key, "error", err)
+			warned[key] = time.Now()
+		}
+	}
+	for {
+		select {
+		case <-ctx.Done():
+			return nil
+		case <-tick.C:
+		}
+		local, err := w.local.snapshot(ctx)
+		if err != nil {
+			warn("local", err)
+			continue
+		}
+		if l := w.ledger; l != nil {
+			if l.failed {
+				return errors.New("journal persistence failed")
+			}
+			if l.Pending != "" {
+				if err = l.confirm(ctx, w.local, local.Blocks[len(local.Blocks)-1].Height); err != nil {
+					warn("confirmation", err)
+				}
+				if l.Pending != "" {
+					continue
+				}
+			}
+			if len(l.Attempts) >= l.limit {
+				warn("budget", errors.New("live attempt limit reached"))
+				continue
+			}
+		}
+		type sample struct {
+			chain string
+			s     ibc.Snapshot
+			err   error
+		}
+		ch := make(chan sample, len(w.peers))
+		for id, p := range w.peers {
+			go func() { s, e := p.snapshot(ctx); ch <- sample{id, s, e} }()
+		}
+		for range w.peers {
+			v := <-ch
+			if v.err != nil {
+				warn(v.chain, v.err)
+				continue
+			}
+			for _, r := range paths(w.cfg.Routes, w.cfg.Chain, v.chain) {
+				todo := jobs(r, local, v.s)
+				if w.ledger != nil {
+					todo, err = w.ledger.track(r, local, v.s, todo)
+					if err != nil {
+						return err
+					}
+				}
+				for _, j := range todo {
+					id := j.id()
+					if w.ledger != nil {
+						if w.ledger.failed {
+							return errors.New("journal persistence failed")
+						}
+						if w.ledger.Pending != "" || len(w.ledger.Attempts) >= w.ledger.limit {
+							break
+						}
+						if _, seen := w.ledger.Attempts[id]; seen {
+							continue
+						}
+					}
+					seen := state[id]
+					if seen.done || time.Now().Before(seen.next) {
+						continue
+					}
+					err = w.attempt(ctx, r, j)
+					switch {
+					case err == nil || errors.Is(err, ErrDone):
+						state[id] = mark{time.Now(), true}
+						if w.ledger != nil {
+							delete(w.ledger.Queue, id)
+							if err = w.ledger.save(); err != nil {
+								return err
+							}
+						}
+					case errors.Is(err, ErrWait):
+						delay := 300 * time.Millisecond
+						if j.Kind == "timeout" {
+							delay = 10 * time.Second
+						}
+						state[id] = mark{time.Now().Add(delay), false}
+					default:
+						warn(v.chain+"/"+j.Kind, err)
+						state[id] = mark{time.Now().Add(3 * time.Second), false}
+					}
+				}
+			}
+		}
+		for id, m := range state {
+			if time.Since(m.next) > 4*time.Hour {
+				delete(state, id)
+			}
+		}
+	}
+}

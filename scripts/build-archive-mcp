@@ -1,0 +1,13 @@
+#!/bin/sh
+# Build an isolated GraphQL client image. Publishing is a separate release step.
+set -eu
+export GOWORK=off
+cd "$(dirname "$0")/.."
+stage=$(mktemp -d)
+trap 'rm -rf "$stage"' EXIT
+CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -mod=readonly -trimpath -buildvcs=false -ldflags="-s -w" -o "$stage/archive-mcp" ./cmd/archive-mcp
+sha=$(cat "$stage/archive-mcp" cmd/archive-mcp/Dockerfile | shasum -a 256 | cut -c 1-16)
+tag="${IMAGE_REPO:-pledge-streamer}:archive-mcp-$sha"
+docker build --platform linux/amd64 -f cmd/archive-mcp/Dockerfile -t "$tag" "$stage" >&2
+docker run --rm --read-only --network none --platform linux/amd64 "$tag" -h >&2
+echo "$tag"

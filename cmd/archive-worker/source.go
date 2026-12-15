@@ -7,14 +7,38 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"net/url"
 	"strings"
 	"time"
 
 	"github.com/PFC-Validator/pledge-streamer/archivefeed"
+	"github.com/PFC-Validator/pledge-streamer/comet"
 	"github.com/PFC-Validator/pledge-streamer/internal/archiveidentity"
-	"github.com/PFC-Validator/pledge-streamer/internal/comet"
 	"github.com/PFC-Validator/pledge-streamer/internal/store"
 )
+
+// A distribution may restrict an internal reader to exact HTTP origins
+// at link time. Entries are comma-separated slug=origin pairs. Loopback
+// remains available for local tests. Unconfigured builds use Origin.
+var readerServices string
+
+func readerOrigin(slug, raw string) (*url.URL, error) {
+	u, err := archivefeed.Origin(raw)
+	if readerServices == "" || (err == nil && u.Scheme == "http") {
+		return u, err
+	}
+	for _, entry := range strings.Split(readerServices, ",") {
+		lane, origin, ok := strings.Cut(entry, "=")
+		if !ok || lane != slug || origin != raw {
+			continue
+		}
+		v, e := url.Parse(origin)
+		if e == nil && v.Scheme == "http" && v.User == nil && v.Hostname() != "" && v.Port() != "" && origin == "http://"+v.Host {
+			return v, nil
+		}
+	}
+	return nil, errors.New("unexpected internal reader origin")
+}
 
 var errPruned = errors.New("block pruned, an anchor-verifiable archive RPC is required")
 
@@ -35,13 +59,13 @@ func newSource(lane store.Lane, raw string, standalone, age bool, endpoints []co
 	if standalone {
 		s.standaloneAGE = age
 		if len(endpoints) == 0 || raw != "" {
-			return nil, errors.New("standalone RPC requires a pinned archive, --fallback-rpc and no reader URL")
+			return nil, errors.New("standalone RPC requires a pinned archive, an RPC endpoint and no reader URL")
 		}
 	} else {
 		if age {
 			return nil, errors.New("--age requires --standalone-rpc, native readers advertise AGE in /v1/head")
 		}
-		u, err := archivefeed.Origin(raw)
+		u, err := readerOrigin(lane.Slug, raw)
 		if err != nil {
 			return nil, err
 		}
@@ -140,11 +164,12 @@ func (s *source) Block(ctx context.Context, height int64) (comet.Block, error) {
 type fillSource struct {
 	native        *source
 	from, through int64
+	oldestFirst   bool
 }
 
 func (s *source) historical(from, to, through int64) (fillSource, error) {
 	if s.lane.Slug != "phoenix-1" || s.lane.ChainID != "phoenix-1" || s.origin == "" || s.rpc == nil || from < 1 || through < from || through > to || through >= s.lane.AnchorHeight {
-		return fillSource{}, errors.New("--historical-rpc-through requires Phoenix with --fallback-rpc and a cutoff within --fill-from..--fill-to strictly below the anchor")
+		return fillSource{}, errors.New("--historical-rpc-through requires Phoenix with an RPC endpoint and a cutoff within --fill-from..--fill-to strictly below the anchor")
 	}
 	return fillSource{native: s, from: from, through: through}, nil
 }

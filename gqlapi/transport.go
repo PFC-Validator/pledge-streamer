@@ -87,7 +87,9 @@ func Transport(lifetime context.Context, schema *graphql.Schema) http.Handler {
 			defer cancel()
 			stop := context.AfterFunc(lifetime, cancel)
 			defer stop()
-			resp := schema.Exec(ctx, req.Query, req.OperationName, req.Variables)
+			query, release := withBudget(ctx)
+			defer release()
+			resp := checkedResponse(query, schema.Exec(query, req.Query, req.OperationName, req.Variables))
 			w.Header().Set("Content-Type", "application/json")
 			_ = json.NewEncoder(w).Encode(resp)
 		case http.MethodGet:
@@ -154,7 +156,9 @@ func (op *socketOperation) execute(ctx context.Context, schema *graphql.Schema, 
 			failed()
 		}
 	}()
-	results, err := schema.Subscribe(ctx, req.Query, req.OperationName, req.Variables)
+	query, release := withBudget(ctx)
+	defer release()
+	results, err := schema.Subscribe(query, req.Query, req.OperationName, req.Variables)
 	if err != nil {
 		failed()
 		return
@@ -173,6 +177,7 @@ func (op *socketOperation) execute(ctx context.Context, schema *graphql.Schema, 
 				failed()
 				return
 			}
+			resp = checkedResponse(query, resp)
 			if len(resp.Errors) > 0 && len(resp.Data) == 0 {
 				send("error", resp.Errors)
 				return

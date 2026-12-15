@@ -75,6 +75,17 @@ func TestArchiveIntegration(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer a.Close()
+	linked, err := Attach(ctx, uri.String(), "demo", "demo", 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if linked.ID() != a.ID() || linked.Lane().AnchorHeight != 2 || !strings.EqualFold(linked.Lane().AnchorHash, a.Lane().AnchorHash) {
+		t.Fatal("incorrect attachment")
+	}
+	linked.Close()
+	if _, err = Attach(ctx, uri.String(), "demo", "demo", 2); !errors.Is(err, ErrConflict) {
+		t.Fatalf("unexpected incarnation: %v", err)
+	}
 
 	cursor := func(expected int64) {
 		t.Helper()

@@ -3,7 +3,7 @@ module github.com/PFC-Validator/pledge-streamer/adapters/comet38
 go 1.27.4
 
 require (
-	github.com/PFC-Validator/pledge-streamer v0.0.0
+	github.com/PFC-Validator/pledge-streamer v0.0.0-20261213171759-625f5dc82834
 	github.com/cometbft/cometbft v0.38.27
 )
 

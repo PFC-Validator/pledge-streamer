@@ -55,15 +55,27 @@ func StreamDirectory(slug string, incarnation int, primary bool) http.Handler {
 
 // Directory is for embedders serving archive queries and local streams together.
 func Directory(slug string, incarnation int, signals, mempool, graphql bool) http.Handler {
-	return directory(slug, incarnation, signals, mempool, graphql, true)
+	return EmbeddedDirectory(slug, incarnation, Features{Signals: signals, Primary: signals, Mempool: mempool, GraphQL: graphql})
 }
 
 // HistoricalDirectory lists only the routes on the trusted archive listener.
 func HistoricalDirectory(slug string, incarnation int) http.Handler {
-	return directory(slug, incarnation, false, false, true, false)
+	return directory(slug, incarnation, Features{GraphQL: true, Summaries: true}, false)
 }
 
-func directory(slug string, incarnation int, signals, mempool, graphql, live bool) http.Handler {
+// Features lists the routes mounted by an embedded host.
+type Features struct {
+	Signals, Primary, Mempool, GraphQL, Summaries bool
+	Extra                                         []Route
+}
+type Route = apiRoute
+
+func EmbeddedDirectory(slug string, incarnation int, f Features) http.Handler {
+	return directory(slug, incarnation, f, true)
+}
+
+func directory(slug string, incarnation int, f Features, live bool) http.Handler {
+	graphql := f.GraphQL
 	prefix := fmt.Sprintf("/v1/%s/%d", url.PathEscape(slug), incarnation)
 	sections := []apiSection{}
 	if graphql {
@@ -89,16 +101,19 @@ func directory(slug string, incarnation int, signals, mempool, graphql, live boo
 		{"GET", "/entries?topic=transfers", "Page through transfers or contracts. Use from_height to start or after to resume. The state topic also requires a profile.", "/entries?topic=transfers&limit=1"},
 		{"GET", "/subscribe?topic=contracts", "Stream newline-delimited JSON using the same topics and cursors as /entries. Resume from the next covered range after a gap.", ""},
 	}})
-	if !live {
+	if f.Summaries {
 		sections = append(sections, apiSection{"Module summaries", []apiRoute{
 			{"GET", "/summaries?name={name}&version={version}", "Read ordered summary receipts for one registered module version. Resume with after and deduplicate by receipt_id.", ""},
 		}})
 	}
 	var local []apiRoute
-	if signals {
-		local = generatorRoutes(true)
+	if f.Signals {
+		local = generatorRoutes(f.Primary)
+	} else if f.Primary {
+		local = generatorRoutes(true)[len(generatorRoutes(false)):]
 	}
-	if mempool {
+	local = append(local, f.Extra...)
+	if f.Mempool {
 		local = append(local, apiRoute{"GET", "/mempool/subscribe", "Watch tentative arrivals in the local mempool as newline-delimited JSON.", ""})
 	}
 	if len(local) > 0 {

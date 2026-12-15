@@ -4,8 +4,6 @@ package main
 
 import (
 	"context"
-	"encoding/base64"
-	"encoding/hex"
 	"errors"
 	"flag"
 	"fmt"
@@ -15,25 +13,21 @@ import (
 	"net/http"
 	"os"
 	"os/signal"
-	"strings"
 	"sync/atomic"
 	"syscall"
 	"time"
 
 	"github.com/PFC-Validator/pledge-streamer/archivefeed"
+	"github.com/PFC-Validator/pledge-streamer/comet"
 	"github.com/PFC-Validator/pledge-streamer/graph"
 	"github.com/PFC-Validator/pledge-streamer/internal/archiveidentity"
-	"github.com/PFC-Validator/pledge-streamer/internal/comet"
 	"github.com/PFC-Validator/pledge-streamer/internal/ingest"
+	"github.com/PFC-Validator/pledge-streamer/internal/privatehttp"
 	"github.com/PFC-Validator/pledge-streamer/internal/store"
 	"golang.org/x/sync/errgroup"
 )
 
 const monitor = "127.0.0.1:8799"
-
-const captureSchema = `CREATE TABLE IF NOT EXISTS readnode_changes(
- incarnation_id bigint REFERENCES incarnations(id),height bigint NOT NULL,block_hash bytea NOT NULL,
- profile text NOT NULL,changes jsonb NOT NULL,PRIMARY KEY(incarnation_id,height,profile))`
 
 func main() {
 	if err := run(); err != nil && !errors.Is(err, context.Canceled) {
@@ -49,6 +43,8 @@ func run() error {
 	to := flag.Int64("fill-to", 0, "inclusive historical range end")
 	through := flag.Int64("historical-rpc-through", 0, "read explicit Phoenix fill heights through this inclusive cutoff directly from pinned RPC")
 	only := flag.Bool("fill-only", false, "fill just the specified range and exit without moving the live cursor")
+	oldest := flag.Bool("fill-oldest-first", false, "fill explicit history oldest first in parallel RPC retention ranges")
+	config := flag.String("fallback-rpc-config", "", "JSON file of trusted RPC endpoints with per-node limits and height bounds")
 	var endpoints []comet.EndpointConfig
 	flag.Func("fallback-rpc", "trusted Comet RPC for standalone ingestion or pruned heights (repeatable)", func(url string) error {
 		endpoints = append(endpoints, comet.EndpointConfig{URL: url, RequestsPerSecond: 4, MaxInFlight: 2})
@@ -76,6 +72,10 @@ func run() error {
 	if *age && *only {
 		return errors.New("--age requires continuous ingestion")
 	}
+	endpoints, err = readEndpoints(*config, endpoints)
+	if err != nil {
+		return err
+	}
 	src, err := newSource(lane, os.Getenv("PLEDGE_READER_URL"), *standalone, *age, endpoints)
 	if err != nil {
 		return err
@@ -93,6 +93,11 @@ func run() error {
 			return err
 		}
 		log.Printf("using pinned RPC for historical heights %d..%d", *from, *through)
+	}
+	fill.oldestFirst = *oldest
+	spans, err := fill.ranges(*from, *to, endpoints)
+	if err != nil {
+		return err
 	}
 	dsn := os.Getenv("DATABASE_URL")
 	if dsn == "" {
@@ -112,10 +117,6 @@ func run() error {
 	if err != nil {
 		return err
 	}
-	if _, err = db.Pool().Exec(ctx, captureSchema); err != nil {
-		return err
-	}
-
 	w := &worker{src: src, db: db, id: id}
 	if *only {
 		head, err := src.head(ctx)
@@ -125,11 +126,26 @@ func run() error {
 		if *to > head.Tip {
 			return errors.New("fill ends above committed tip")
 		}
-		return w.backfill(ctx, fill, *from, *to)
+		return w.fillRanges(ctx, fill, spans, false)
 	}
 	group, run := errgroup.WithContext(ctx)
 	group.Go(func() error { return w.serve(run) })
 	group.Go(func() error { return w.runRollups(run) })
+	group.Go(func() error {
+		for run.Err() == nil {
+			n, err := db.IndexHistory(run, id, 32)
+			if err != nil {
+				log.Printf("local history indexing paused: %v", err)
+				pause(run, 5*time.Second)
+				continue
+			}
+			if n == 0 {
+				return nil
+			}
+			pause(run, 50*time.Millisecond)
+		}
+		return run.Err()
+	})
 	group.Go(func() error {
 		var first archivefeed.Head
 		for run.Err() == nil {
@@ -151,13 +167,25 @@ func run() error {
 		if first.Profile != "" {
 			group.Go(func() error { return w.drain(run, first) })
 		}
-		if first.LocalFillFrom > 0 || *from > 0 {
+		local := store.Range{Start: max(first.Base, first.LocalFillFrom), End: first.LiveFrom - 1}
+		hasLocal := first.LocalFillFrom > 0 && local.Start <= local.End
+		runLocal := func() error {
+			_ = w.fillRanges(run, fillSource{native: src}, []store.Range{local}, true)
+			return nil
+		}
+		// Keep native precedence on overlaps. Disjoint opt-in history can start
+		// immediately even if the local reader is temporarily unavailable.
+		if hasLocal && *oldest && (*to < local.Start || *from > local.End) {
+			group.Go(runLocal)
+			hasLocal = false
+		}
+		if hasLocal || *from > 0 {
 			group.Go(func() error {
-				if first.LocalFillFrom > 0 {
-					w.finish(run, fillSource{native: src}, max(first.Base, first.LocalFillFrom), first.LiveFrom-1)
+				if hasLocal {
+					runLocal()
 				}
 				if *from > 0 {
-					w.finish(run, fill, *from, *to)
+					_ = w.fillRanges(run, fill, spans, true)
 				}
 				return nil
 			})
@@ -174,7 +202,8 @@ type worker struct {
 	db                                                *store.Store
 	id                                                int64
 	tip, saved, progress, checked, failures, captures atomic.Int64
-	fillFailed, captureFailed                         atomic.Bool
+	failedRanges                                      atomic.Int64
+	captureFailed                                     atomic.Bool
 }
 
 func pause(ctx context.Context, delay time.Duration) {
@@ -185,18 +214,18 @@ func pause(ctx context.Context, delay time.Duration) {
 }
 
 func (w *worker) backfill(ctx context.Context, fill fillSource, from, to int64) error {
-	return ingest.New(fill, w.db, w.id, 1, 2).Backfill(ctx, from, to)
-}
-func (w *worker) finish(ctx context.Context, fill fillSource, from, to int64) {
-	for from <= to && ctx.Err() == nil {
-		err := w.backfill(ctx, fill, from, to)
-		w.fillFailed.Store(err != nil)
-		if err == nil {
-			return
-		}
-		log.Printf("fill %d..%d paused: %v", from, to, err)
-		pause(ctx, 30*time.Second)
+	job := ingest.New(fill, w.db, w.id, 1, 2)
+	if fill.oldestFirst {
+		job = job.OldestFirst()
 	}
+	return job.Backfill(ctx, from, to)
+}
+
+// A failed history range is reported separately from live health.
+func (w *worker) fillRanges(ctx context.Context, fill fillSource, spans []store.Range, retry bool) error {
+	return fill.runRanges(ctx, spans, retry, &w.failedRanges, func(from, to int64) error {
+		return w.backfill(ctx, fill, from, to)
+	})
 }
 
 func (w *worker) follow(ctx context.Context, first archivefeed.Head) error {
@@ -277,16 +306,8 @@ func (w *worker) capture(ctx context.Context, head archivefeed.Head) (bool, erro
 	if b.Height > w.saved.Load() {
 		return false, nil
 	}
-	result, err := w.db.Pool().Exec(ctx, `INSERT INTO readnode_changes(incarnation_id,height,block_hash,profile,changes)
- SELECT incarnation_id,height,block_hash,$4,$5 FROM blocks WHERE incarnation_id=$1 AND height=$2 AND block_hash=$3
- AND block_results->>'app_hash' IN ($6,$7)
- ON CONFLICT(incarnation_id,height,profile) DO UPDATE SET block_hash=excluded.block_hash
- WHERE readnode_changes.block_hash=excluded.block_hash AND readnode_changes.changes=excluded.changes`, w.id, b.Height, b.Hash, b.Profile, b.Changes, base64.StdEncoding.EncodeToString(b.Root), strings.ToUpper(hex.EncodeToString(b.Root)))
-	if err != nil {
+	if err := w.db.WriteCapture(ctx, w.id, b.Height, b.Hash, b.Root, b.Profile, b.Changes); err != nil {
 		return false, err
-	}
-	if result.RowsAffected() != 1 {
-		return false, fmt.Errorf("unarchived or conflicting capture at %d", b.Height)
 	}
 	w.captures.Store(b.Height)
 	return true, nil
@@ -306,9 +327,9 @@ func (w *worker) serve(ctx context.Context) error {
 	mux.HandleFunc("GET /metrics", func(out http.ResponseWriter, r *http.Request) {
 		out.Header().Set("Content-Type", "text/plain; version=0.0.4")
 		w.rollupMetrics(out)
-		fmt.Fprintf(out, "archive_worker_tip %d\narchive_worker_saved %d\narchive_worker_lag %d\narchive_worker_errors_total %d\narchive_worker_capture_height %d\narchive_worker_fill_error %d\narchive_worker_healthy %d\n", w.tip.Load(), w.saved.Load(), max(0, w.tip.Load()-w.saved.Load()), w.failures.Load(), w.captures.Load(), bit(w.fillFailed.Load()), bit(w.healthy(time.Now().Unix())))
+		fmt.Fprintf(out, "archive_worker_tip %d\narchive_worker_saved %d\narchive_worker_lag %d\narchive_worker_errors_total %d\narchive_worker_capture_height %d\narchive_worker_fill_error %d\narchive_worker_healthy %d\n", w.tip.Load(), w.saved.Load(), max(0, w.tip.Load()-w.saved.Load()), w.failures.Load(), w.captures.Load(), bit(w.failedRanges.Load() > 0), bit(w.healthy(time.Now().Unix())))
 	})
-	srv := &http.Server{Addr: monitor, Handler: mux, ReadHeaderTimeout: 3 * time.Second, WriteTimeout: 5 * time.Second}
+	srv := &http.Server{Addr: monitor, Handler: privatehttp.Guard(monitor, mux), ReadHeaderTimeout: 3 * time.Second, WriteTimeout: 5 * time.Second}
 	stop := context.AfterFunc(ctx, func() { _ = srv.Close() })
 	defer stop()
 	if err := srv.ListenAndServe(); !errors.Is(err, http.ErrServerClosed) {

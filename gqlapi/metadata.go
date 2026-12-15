@@ -90,7 +90,7 @@ func (r *QueryResolver) Archive(ctx context.Context, args struct{ After, Limit *
 	}
 	ctx, cancel := context.WithTimeout(ctx, 3*time.Second)
 	defer cancel()
-	rows, err := r.db.Query(ctx, archiveMetadataSQL, r.id, after, n+1)
+	rows, err := readPage(ctx, r.db, archiveMetadataSQL, r.id, after, n+1)
 	if err != nil {
 		return a, errArchive
 	}
@@ -100,6 +100,9 @@ func (r *QueryResolver) Archive(ctx context.Context, args struct{ After, Limit *
 	var previous *int32
 	found := false
 	for rows.Next() {
+		if err := chargeRead(ctx, rows); err != nil {
+			return archiveMetadata{}, err
+		}
 		var start, end, prior *int32
 		if rows.Scan(&a.Slug, &a.ChainID, &a.Incarnation, &a.AnchorHeight, &a.AnchorHash, &a.LiveNextHeight, &a.FirstKeepMonth, &a.FirstHeight, &a.LastHeight, &prior, &start, &end) != nil {
 			return archiveMetadata{}, errArchive
@@ -191,8 +194,8 @@ func (r *QueryResolver) ArchiveSummary(ctx context.Context, args struct{ From, U
 	var full bool
 	var blocks, success, failed int32
 	var wanted, used string
-	err := r.db.QueryRow(ctx, archiveSummarySQL, r.id, from, to, month(from), month(to.Add(-time.Microsecond)), month(from.Add(-24*time.Hour)), month(to.Add(24*time.Hour))).Scan(
-		&floor, &full, &a.FirstHeight, &a.LastHeight, &blocks, &success, &failed, &wanted, &used)
+	err := readOne(ctx, r.db, archiveSummarySQL, r.id, from, to, month(from), month(to.Add(-time.Microsecond)), month(from.Add(-24*time.Hour)), month(to.Add(24*time.Hour))).Scan(
+		queryRow{ctx, []any{&floor, &full, &a.FirstHeight, &a.LastHeight, &blocks, &success, &failed, &wanted, &used}})
 	if err != nil {
 		return archiveSummary{}, errArchive
 	}

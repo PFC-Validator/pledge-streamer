@@ -8,6 +8,8 @@ import (
 	"strconv"
 	"sync"
 	"time"
+
+	"github.com/PFC-Validator/pledge-streamer/apps/ibc"
 )
 
 const (
@@ -43,12 +45,24 @@ type entry struct {
 	height int64
 	data   []byte
 }
+
+// Detector is trusted host code for one chain. An explicit Wasm manifest
+// takes precedence over the host callback.
+type Detector func(int64, json.RawMessage) ([]byte, error)
+
+func NewFeed(chain string, detector Detector) *Feed {
+	return &Feed{chain: chain, detector: detector}
+}
+
 type Feed struct {
-	plugins *generators
-	mu      sync.Mutex
-	ring    [capacity]entry
-	last    int64
-	changed chan struct{}
+	ibc      *ibc.Observer
+	chain    string
+	detector Detector
+	plugins  *generators
+	mu       sync.Mutex
+	ring     [capacity]entry
+	last     int64
+	changed  chan struct{}
 }
 
 // Publish is called on a single writer after block validation. Readers retain
@@ -63,7 +77,27 @@ func (f *Feed) Publish(chain string, height int64, hash, source string, received
 	}
 	start := time.Now()
 	x := Frame{Chain: chain, Height: height, Hash: hash, Source: source, Received: received.UTC()}
-	x.Error = "not_configured"
+	switch {
+	case f.detector == nil || chain != f.chain:
+		x.Error = "not_configured"
+	case len(results) > maxResults:
+		x.Error = "results_too_large"
+	default:
+		data, err := f.detector(height, results)
+		switch {
+		case err != nil:
+			x.Error = "invalid_sample"
+		case len(data) > maxFrame:
+			x.Error = "signals_too_large"
+		case string(data) != "null":
+			var items []json.RawMessage
+			if json.Unmarshal(data, &items) != nil {
+				x.Error = "invalid_sample"
+			} else {
+				x.Items = data
+			}
+		}
+	}
 	f.store(x, start)
 }
 func (f *Feed) store(x Frame, start time.Time) {
@@ -112,7 +146,19 @@ func (f *Feed) read(h int64) ([]byte, <-chan struct{}) {
 	return v.data, nil
 }
 
+// EnableIBC runs at initialization, before the first publish.
+func (f *Feed) EnableIBC(routes []ibc.Route) error {
+	observer, err := ibc.New(f.chain, routes)
+	if err != nil {
+		return err
+	}
+	f.ibc = observer
+	return nil
+}
+func (f *Feed) RegisterIBC(m *http.ServeMux) { f.ibc.Register(m) }
+
 func (f *Feed) Register(m *http.ServeMux) {
+	f.RegisterIBC(m)
 	if f.plugins != nil {
 		f.plugins.register(m)
 		return

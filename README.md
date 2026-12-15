@@ -59,6 +59,14 @@ Choose one stream per module. Each invocation receives a JSON envelope and retur
 
 Operators install up to eight modules via absolute file paths and SHA-256 digests at startup. The sandbox supplies no wallet, signing, direct networking or SQL access. Each module can declare [cached HTTPS feeds and PostgreSQL views](inputs/README.md) under `inputs`. Embedded hosts can supply fixed `local` queries. Unavailable required inputs produce an error frame. Keep the listeners on a trusted network. They have no built-in user authentication or remote code upload.
 
+## Observe IBC transfers
+
+Use the [private IBC operator console](docs/ibc-admin.md) to monitor multiple Streamers, compare both ends of a path and review recovery requests.
+
+The [IBC-only reader](docs/ibc-only.md) follows CometBFT blocks and verifies transfer proofs without running a full chain application.
+
+The optional [IBC app](docs/ibc.md) tracks transfer sends, receipts, acknowledgements and timeouts on the committed feed. Compare both ends of a channel to measure delivery and model alternative timing without signing. The [per-chain relay worker](docs/ibc-relay.md) verifies proofs, updates clients and supports locally signed delivery, acknowledgement and timeout transactions.
+
 ## Archive and query
 
 The archive commands support the `phoenix-1`, `pledge-1`, `pledge-2` and `pledge-3` lanes. Use a dedicated PostgreSQL database and identical chain, lane, incarnation and checkpoint settings across processes. The worker applies migrations. Start it with a writer role, then use a separate reader role for the API.
@@ -73,7 +81,9 @@ DATABASE_URL="$READER_DSN" ./bin/archive-api serve --chain-id phoenix-1 \
   --anchor-height "$HEIGHT" --anchor-hash "$HASH"
 ```
 
-The reader retains at most 128 blocks and 128 MiB. Supply an archive-capable fallback for pruned heights. Use `--fill-from` and `--fill-to` for an inclusive backfill, or add `--fill-only` for a one-off job. To ingest directly from RPC, omit `PLEDGE_READER_URL` and pass `--standalone-rpc --fallback-rpc "$RPC"`. For the optional graph projection, prepare an AGE-enabled database with [graph/setup.sql](graph/setup.sql) and add `--age` in standalone mode.
+The reader retains at most 128 blocks and 128 MiB. Supply an archive-capable fallback for pruned heights. Use `--fill-from` and `--fill-to` for an inclusive backfill, or add `--fill-only` for a one-off job. See [oldest-first parallel backfill](docs/backfill.md) for per-RPC limits, range selection and recovery. To ingest directly from RPC, omit `PLEDGE_READER_URL` and pass `--standalone-rpc --fallback-rpc "$RPC"`. For the optional graph projection, prepare an AGE-enabled database with [graph/setup.sql](graph/setup.sql) and add `--age` in standalone mode.
+
+For read-only Phoenix access from an MCP client, see the [archive MCP guide](docs/archive-mcp.md).
 
 | Local address | Purpose |
 | --- | --- |
@@ -81,6 +91,8 @@ The reader retains at most 128 blocks and 128 MiB. Supply an archive-capable fal
 | 127.0.0.1:8799 | Archive worker health and metrics |
 | 127.0.0.1:8080 | Explorer REST |
 | 127.0.0.1:8787 | Trusted archive REST, historical GraphQL at `/graphql`, replay and [summary receipts](docs/summary-api.md) |
+
+See the [historical GraphQL guide](docs/history-api.md) for store snapshots and changes, nested Cosmos messages, indexed contract events and the schema 3 upgrade procedure.
 
 ### Publish summaries
 
@@ -109,3 +121,40 @@ go test -race ./...
 For integration tests set `PLEDGE_TEST_DATABASE_URL` to a disposable PostgreSQL 18 database and `PLEDGE_COUNT_WASM` to the compiled count example. Use a separate, disposable AGE database with the graph initialized for `PLEDGE_TEST_AGE_URL`.
 
 Licensed under [Apache-2.0](LICENSE).
+
+## Embedding in a downstream node
+
+Use `reader.NewLiveFeed` for a host that already validates blocks and maintains its own block store. Pass a trusted Go detector or configure a Wasm manifest. A manifest takes precedence. Dispatch committed events with `comet38.Observe` or decoded pairs with `reader.PublishBlock`. Send successful CheckTx admissions to `Feed.PublishArrival` on a separate consumer. Stop the producer before closing the feed.
+
+For historical access use `reader.RegisterSource` with a snapshot callback backed by `comet38.ReadPair`. `archive.Attach` opens an existing lane without changing the schema or registering a new incarnation. Check its immutable anchor against the expected checkpoint before writing. Compile the archive commands from their full module paths in the downstream Go module so the same pinned version supplies the libraries and executables.
+
+A private build of the worker can restrict internal HTTP traffic with a linker setting such as `-ldflags="-X main.readerServices=demo=http://source.example:8798"`. Use a comma-separated list of exact lane and origin pairs. Restrict network access to the two processes. Unmodified builds accept HTTPS and numeric loopback.
+
+### Private listeners and bounded reads
+
+The reader, worker monitor and private archive listener check the requested host
+and port against the listener address. Use the bound address, or localhost on a
+loopback listener. A proxy must preserve the expected authority.
+
+Replay clients must follow the opaque `after` cursor. Transfer and contract
+entries may span multiple pages at the same height. A nonempty `next` field
+indicates more items at that height. Append these chunks in order and mark the
+height complete only when `next` is absent. Each digest covers the items in its
+chunk. A chunk contains at most 4,096 rows and a page has a 16 MiB items budget.
+
+Transfer totals and contract cohorts share one concurrent report slot per
+handler. More than 50,000 matching input rows returns HTTP 422 without partial
+totals. Use a smaller window for transfers or an offline report for large
+cohorts. The cohort lower date bound still applies after the first call.
+
+Each GraphQL operation has a budget of 16 top-level fields, 16 MiB of raw
+database rows and 16 MiB for projected output including field overhead.
+PostgreSQL measures the selected rows in page order, including binary record
+framing, against the remaining read allowance at statement start. It withholds
+values starting at the first over-budget row. The service also charges actual
+row bytes across concurrent resolvers, which can start with the same allowance.
+The final JSON data also has a 16 MiB limit. When a budget is exceeded the
+operation returns an error without partial results. Request smaller pages or
+fewer large fields. The event decoder conservatively counts opening
+braces and permits up to 32,768 per operation. See [graph maintenance](graph/README.md)
+before upgrading the optional AGE projector.

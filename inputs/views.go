@@ -6,8 +6,11 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"github.com/jackc/pgx/v5/pgconn"
+	"github.com/jackc/pgx/v5/pgtype"
 	"os"
 	"regexp"
+	"strings"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -53,12 +56,46 @@ func openViews(ctx context.Context, views []View) (*pgxpool.Pool, error) {
 	return pool, nil
 }
 
+// Reject variable-size types without a cheap logical length. In particular
+// pg_column_size alone measures compressed storage for some wide values.
+func viewSize(columns []pgconn.FieldDescription) (string, error) {
+	if len(columns) == 0 || len(columns) > 128 {
+		return "", errors.New("expected 1–128 view columns")
+	}
+	terms := []string{"0::bigint"}
+	for _, col := range columns {
+		switch col.DataTypeOID {
+		case pgtype.TextOID, pgtype.VarcharOID, pgtype.ByteaOID:
+			terms = append(terms, "COALESCE(octet_length(r."+pgx.Identifier{col.Name}.Sanitize()+"),0)")
+		case pgtype.BoolOID, pgtype.Int2OID, pgtype.Int4OID, pgtype.Int8OID, pgtype.Float4OID, pgtype.Float8OID, pgtype.DateOID, pgtype.TimestampOID, pgtype.TimestamptzOID, pgtype.UUIDOID:
+		case pgtype.NumericOID:
+			terms = append(terms, "COALESCE(pg_column_size(r."+pgx.Identifier{col.Name}.Sanitize()+"),0)")
+		default:
+			return "", fmt.Errorf("unsupported view column %q: use scalar values or bounded text", col.Name)
+		}
+	}
+	return strings.Join(terms, "+"), nil
+}
+
 func (p *Provider) readView(ctx context.Context, v View) (observation, error) {
 	var result observation
 	err := pgx.BeginTxFunc(ctx, p.pool, pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(tx pgx.Tx) error {
 		relation := pgx.Identifier{v.Schema, v.View}.Sanitize()
+		// Hold the view's access lock through both statements.
+		desc, err := tx.Query(ctx, "SELECT * FROM "+relation+" LIMIT 0")
+		if err != nil {
+			return err
+		}
+		size, err := viewSize(desc.FieldDescriptions())
+		desc.Close()
+		if err != nil {
+			return err
+		}
+		if err := desc.Err(); err != nil {
+			return err
+		}
 		rows, err := tx.Query(ctx, `SELECT CASE WHEN octet_length(payload)<=$1 THEN payload END
- FROM (SELECT row_to_json(r)::text AS payload FROM `+relation+` AS r LIMIT $2) q`, maxBytes, maxRows+1)
+ FROM (SELECT CASE WHEN `+size+` <= $1 THEN row_to_json(r)::text END AS payload FROM (SELECT * FROM `+relation+` LIMIT $2 OFFSET 0) r) q`, maxBytes, maxRows+1)
 		if err != nil {
 			return err
 		}
@@ -86,6 +123,9 @@ func (p *Provider) readView(ctx context.Context, v View) (observation, error) {
 			b.Write(raw)
 			if n == 0 || meta.AsOf.Before(result.AsOf) {
 				result.AsOf = meta.AsOf
+			}
+			if meta.AsOf.After(result.latest) {
+				result.latest = meta.AsOf
 			}
 			result.Height = max(result.Height, meta.Height)
 		}

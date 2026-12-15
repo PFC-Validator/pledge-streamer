@@ -108,8 +108,7 @@ func TestMaintain(t *testing.T) {
 	if err := maintain(ctx, s, true, wrong); err == nil {
 		t.Fatal("accepted wrong incarnation")
 	}
-	exec(`CREATE TABLE readnode_changes(incarnation_id bigint,height bigint,profile text,PRIMARY KEY(incarnation_id,height,profile))`)
-	expired := `INSERT INTO readnode_changes SELECT $1,1,p::text FROM generate_series(1,$2::int) p`
+	expired := `INSERT INTO readnode_changes SELECT $1,1,decode(repeat('ab',32),'hex'),p::text,'[]'::jsonb FROM generate_series(1,$2::int) p`
 	exec(rollup.Schema)
 	exec(`INSERT INTO archive_aggregators
   (incarnation_id,name,version,code_sha256,start_height,next_height,receipt_from)
@@ -127,7 +126,7 @@ func TestMaintain(t *testing.T) {
 		}
 	}
 	exec(expired, id, batchSize+1)
-	exec("INSERT INTO readnode_changes VALUES ($1,2,'bank')", id)
+	exec("INSERT INTO readnode_changes VALUES ($1,2,decode(repeat('cd',32),'hex'),'bank','[]')", id)
 	if err := maintain(ctx, s, false, lane); err != nil {
 		t.Fatal(err)
 	}

@@ -83,6 +83,15 @@ func (a archiveAPI) transfers(w http.ResponseWriter, r *http.Request, id int64) 
 	page(a, w, r, f, "transfers", sql, func(v transferRow) string { return fmt.Sprintf("%d:%d:%d", v.Height, v.Tx, v.Index) })
 }
 
+// Count only a bounded input before grouping. An overflow produces a single
+// sentinel with a negative count, never a partial financial result.
+const aggregateInputLimit = 50000
+
+func aggregateInput(source string) string {
+	return fmt.Sprintf(`WITH input AS MATERIALIZED (%s LIMIT %d),
+ stats AS (SELECT count(*) > %d AS exceeded FROM input) `, source, aggregateInputLimit+1, aggregateInputLimit)
+}
+
 type totalRow struct {
 	Group        string    `json:"group"`
 	Denom        string    `json:"denom"`
@@ -119,9 +128,14 @@ func (a archiveAPI) totals(w http.ResponseWriter, r *http.Request, id int64) {
 		}
 		f.add("(" + group + ",x.denom)>(" + f.bind(parts[0]) + "," + f.bind(parts[1]) + ")")
 	}
-	sql := "SELECT " + group + `,x.denom,sum(x.amount)::text,count(*),count(DISTINCT (x.height,x.tx_index)),
-    min(b.block_time),max(b.block_time) FROM transfers x JOIN blocks b USING(incarnation_id,block_month,height)` +
-		f.clause() + " GROUP BY 1,2 ORDER BY 1,2"
+	source := "SELECT " + group + ` AS bucket,x.denom,x.amount,x.height,x.tx_index,b.block_time
+ FROM transfers x JOIN blocks b USING(incarnation_id,block_month,height)` + f.clause()
+	sql := aggregateInput(source) + `
+ SELECT bucket,denom,sum(amount)::text,count(*),count(DISTINCT (height,tx_index)),
+ min(block_time),max(block_time) FROM input WHERE NOT (SELECT exceeded FROM stats)
+ GROUP BY 1,2
+ UNION ALL SELECT '','','',-1,0,now(),now() FROM stats WHERE exceeded
+ ORDER BY 1,2`
 	page(a, w, r, f, "totals", sql, func(v totalRow) string {
 		data, _ := json.Marshal([]string{v.Group, v.Denom})
 		return base64.RawURLEncoding.EncodeToString(data)
@@ -158,15 +172,16 @@ func (a archiveAPI) cohorts(w http.ResponseWriter, r *http.Request, id int64) {
 	if !f.until.IsZero() {
 		f.add("b.block_time < " + f.bind(f.until))
 	}
-	sql := `WITH first_calls AS (
-    SELECT m.sender,min(b.block_time) AS seen
+	source := `SELECT m.sender,b.block_time
     FROM messages m JOIN transactions t USING(incarnation_id,block_month,height,tx_index)
-    JOIN blocks b USING(incarnation_id,block_month,height)` + f.clause() + ` GROUP BY m.sender)
+    JOIN blocks b USING(incarnation_id,block_month,height)` + f.clause()
+	sql := aggregateInput(source) + `, first_calls AS (
+ SELECT sender,min(block_time) AS seen FROM input WHERE NOT (SELECT exceeded FROM stats) GROUP BY sender)
     SELECT to_char(seen AT TIME ZONE 'UTC','YYYY-MM'),count(*) FROM first_calls`
 	if !f.from.IsZero() {
 		sql += " WHERE seen >= " + f.bind(f.from)
 	}
-	rows, err := a.db.Query(r.Context(), sql+" GROUP BY 1 ORDER BY 1", f.args...)
+	rows, err := a.db.Query(r.Context(), sql+" GROUP BY 1 UNION ALL SELECT '',-1 FROM stats WHERE exceeded ORDER BY 1", f.args...)
 	if err != nil {
 		readError(w, r, err)
 		return
@@ -178,7 +193,15 @@ func (a archiveAPI) cohorts(w http.ResponseWriter, r *http.Request, id int64) {
 	}
 	var count int64
 	for _, c := range list {
+		if c.Senders < 0 {
+			reportOverflow(w)
+			return
+		}
 		count += c.Senders
 	}
 	respond(w, 200, map[string]any{"contract": contract, "scope": "first_successful_direct_execution_in_retained_history", "unique_senders": count, "cohorts": list})
+}
+
+func reportOverflow(w http.ResponseWriter) {
+	respond(w, http.StatusUnprocessableEntity, map[string]string{"error": "report exceeds input limit; narrow the query or use offline reporting"})
 }

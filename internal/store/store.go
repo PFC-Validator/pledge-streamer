@@ -16,6 +16,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/PFC-Validator/pledge-streamer/internal/txwire"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 )
@@ -25,6 +26,11 @@ var sharedArchiveSchema string
 
 //go:embed migrations/002_lane_archive.sql
 var laneArchiveSchema string
+
+//go:embed migrations/003_history.sql
+var historySchema string
+
+const SchemaVersion = 3
 
 const partitionLock int64 = 364732918722564112
 
@@ -62,10 +68,7 @@ type Transaction struct {
 	Messages           []Message
 }
 
-type Message struct {
-	TypeURL, Sender, ContractAddress string
-	Body                             json.RawMessage
-}
+type Message = txwire.Message
 
 type Range struct {
 	Start int64 `json:"start_height"`
@@ -102,13 +105,18 @@ func (s *Store) Migrate(ctx context.Context) error {
 		if err := tx.QueryRow(ctx, `SELECT COALESCE(MAX(version), 0) FROM archive_schema_migrations`).Scan(&version); err != nil {
 			return err
 		}
-		migrations := []string{sharedArchiveSchema, laneArchiveSchema}
+		migrations := [SchemaVersion]string{sharedArchiveSchema, laneArchiveSchema, historySchema}
 		if version > len(migrations) {
 			return fmt.Errorf("archive schema version %d is newer than this binary", version)
 		}
 		for i := version; i < len(migrations); i++ {
 			if _, err := tx.Exec(ctx, migrations[i]); err != nil {
 				return fmt.Errorf("apply schema migration %d: %w", i+1, err)
+			}
+			if i+1 == 3 {
+				if err := addHistoryPartitions(ctx, tx); err != nil {
+					return err
+				}
 			}
 			if _, err := tx.Exec(ctx, `INSERT INTO archive_schema_migrations VALUES ($1)`, i+1); err != nil {
 				return err
@@ -174,6 +182,7 @@ type preparedBlock struct {
 	proposer     []byte
 	month        time.Time
 	results      []executionResult
+	finalize     []event
 }
 
 func prepareBlock(block Block) (preparedBlock, error) {
@@ -200,6 +209,7 @@ func prepareBlock(block Block) (preparedBlock, error) {
 	}
 	var result *struct {
 		Transactions []executionResult `json:"txs_results"`
+		Finalize     []event           `json:"finalize_block_events"`
 	}
 	if err := json.Unmarshal(block.Results, &result); err != nil || result == nil {
 		return preparedBlock{}, errors.New("block results must be a JSON object")
@@ -218,7 +228,7 @@ func prepareBlock(block Block) (preparedBlock, error) {
 		}
 	}
 	block.Time = block.Time.UTC().Truncate(time.Microsecond)
-	return preparedBlock{block, header.ChainID, hash, parent, proposer, utcMonth(block.Time), result.Transactions}, nil
+	return preparedBlock{block, header.ChainID, hash, parent, proposer, utcMonth(block.Time), result.Transactions, result.Finalize}, nil
 }
 
 type storedBlock struct {
@@ -398,9 +408,9 @@ func neighbors(ctx context.Context, tx pgx.Tx, incarnationID int64, heights []in
 
 func queueBlock(batch *pgx.Batch, incarnationID int64, block preparedBlock) {
 	batch.Queue(`INSERT INTO blocks (incarnation_id, block_month, height, block_time, block_hash, parent_hash,
-		proposer_address, header, last_commit, block_results) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10)`,
+		proposer_address, header, last_commit, block_results, history_indexed) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11)`,
 		incarnationID, block.month, block.Height, block.Time, block.hash, block.parent,
-		block.proposer, block.Header, block.LastCommit, block.Results)
+		block.proposer, block.Header, block.LastCommit, block.Results, true)
 	for i, tx := range block.Transactions {
 		hash := sha256.Sum256(tx.Raw)
 		batch.Queue(`INSERT INTO transactions (incarnation_id, block_month, height, tx_index, tx_hash, raw_tx,
@@ -421,6 +431,9 @@ func queueBlock(batch *pgx.Batch, incarnationID int64, block preparedBlock) {
 				sender, recipient, denom, amount, event_index) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9::text::numeric,$10)`,
 				incarnationID, block.month, block.Height, i, j, transfer.Sender, transfer.Recipient, transfer.Denom, transfer.Amount, transfer.EventIndex)
 		}
+	}
+	if !queueHistory(batch, incarnationID, block) {
+		batch.Queue(`UPDATE blocks SET messages_complete=false WHERE incarnation_id=$1 AND block_month=$2 AND height=$3`, incarnationID, block.month, block.Height)
 	}
 }
 

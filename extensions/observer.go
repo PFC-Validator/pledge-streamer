@@ -12,7 +12,6 @@ import (
 	"io"
 	"os"
 	"strings"
-	"time"
 
 	"github.com/tetratelabs/wazero"
 	"github.com/tetratelabs/wazero/api"
@@ -76,7 +75,7 @@ func (s *Observer) Close(ctx context.Context) error { return s.runtime.Close(ctx
 
 // Eval returns a detached copy. The role-specific host validates its schema.
 func (s *Observer) Eval(ctx context.Context, input []byte) (json.RawMessage, error) {
-	ctx, cancel := context.WithTimeout(ctx, 250*time.Millisecond)
+	ctx, cancel := context.WithTimeout(ctx, EvaluationTimeout)
 	defer cancel()
 	return s.Run(ctx, input)
 }

@@ -4,6 +4,7 @@ package main
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"flag"
 	"log"
@@ -14,6 +15,8 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/PFC-Validator/pledge-streamer/apps/ibc"
+	"github.com/PFC-Validator/pledge-streamer/internal/privatehttp"
 	"github.com/PFC-Validator/pledge-streamer/reader"
 	"golang.org/x/sync/errgroup"
 )
@@ -32,10 +35,19 @@ func run() error {
 	flag.IntVar(&l.Incarnation, "incarnation", 1, "network generation")
 	flag.Int64Var(&l.AnchorHeight, "anchor-height", 0, "first height to ingest")
 	flag.StringVar(&l.AnchorHash, "anchor-hash", "", "trusted block ID at first height")
+	routes := flag.String("ibc-routes", "", "optional JSON array of ICS-20 routes")
 	flag.StringVar(&c.Manifest, "generators", os.Getenv("PLEDGE_SIGNAL_GENERATORS"), "optional local Wasm manifest")
 	flag.Func("rpc", "trusted Comet RPC URL (repeatable)", func(s string) error { urls = append(urls, s); return nil })
 	addr := flag.String("listen", "127.0.0.1:8798", "loopback listener for reader and archive handoff")
 	flag.Parse()
+	if *routes != "" {
+		var list []ibc.Route
+		raw, err := os.ReadFile(*routes)
+		if err != nil || len(raw) > 64<<10 || json.Unmarshal(raw, &list) != nil || len(list) == 0 {
+			return errors.New("invalid IBC route file")
+		}
+		c.IBCRoutes = list
+	}
 	if l.Slug == "" {
 		l.Slug = l.ChainID
 	}
@@ -56,7 +68,7 @@ func run() error {
 		return err
 	}
 	defer ln.Close()
-	srv := http.Server{Handler: node.Handler(), ReadHeaderTimeout: 3 * time.Second, WriteTimeout: 15 * time.Second, IdleTimeout: 30 * time.Second}
+	srv := http.Server{Handler: privatehttp.Guard(ln.Addr().String(), node.Handler()), ReadHeaderTimeout: 3 * time.Second, WriteTimeout: 15 * time.Second, IdleTimeout: 30 * time.Second}
 	group.Go(func() error { return node.Follow(run, urls...) })
 	group.Go(func() error {
 		defer context.AfterFunc(run, func() { _ = srv.Close() })()

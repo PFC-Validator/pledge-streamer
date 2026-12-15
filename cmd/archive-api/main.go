@@ -17,6 +17,7 @@ import (
 	"github.com/PFC-Validator/pledge-streamer/archive"
 	"github.com/PFC-Validator/pledge-streamer/gqlapi"
 	"github.com/PFC-Validator/pledge-streamer/internal/archiveidentity"
+	"github.com/PFC-Validator/pledge-streamer/internal/privatehttp"
 	"github.com/PFC-Validator/pledge-streamer/internal/store"
 	"github.com/PFC-Validator/pledge-streamer/replica"
 	"github.com/jackc/pgx/v5/pgxpool"
@@ -63,7 +64,7 @@ func run(ctx context.Context, addr, internal, dsn string, lane store.Lane) error
 	if err != nil {
 		return err
 	}
-	srv := &http.Server{Addr: internal, Handler: private, ReadHeaderTimeout: 4 * time.Second, WriteTimeout: 20 * time.Second, IdleTimeout: 30 * time.Second}
+	srv := &http.Server{Addr: internal, Handler: privatehttp.Guard(internal, private), ReadHeaderTimeout: 4 * time.Second, WriteTimeout: 20 * time.Second, IdleTimeout: 30 * time.Second}
 	g.Go(func() error { return archive.Serve(runCtx, addr, rest) })
 	g.Go(func() error {
 		stop := context.AfterFunc(runCtx, func() { _ = srv.Close() })
@@ -82,7 +83,11 @@ func readerAPI(ctx context.Context, db *pgxpool.Pool, lane store.Lane) (http.Han
 	if err != nil {
 		return nil, errors.New("expected a readable archive matching the pinned lane, incarnation, chain ID, anchor and live cursor")
 	}
-	schema, err := gqlapi.Historical(db, status.id)
+	var snapshot string
+	if lane.ChainID == "phoenix-1" && lane.Slug == "phoenix-1" {
+		snapshot = os.Getenv("PLEDGE_TLA_SNAPSHOT")
+	}
+	schema, err := gqlapi.HistoricalWithSnapshots(db, status.id, snapshot)
 	if err != nil {
 		return nil, err
 	}

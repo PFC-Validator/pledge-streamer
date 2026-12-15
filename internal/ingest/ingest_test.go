@@ -7,7 +7,7 @@ import (
 	"sync"
 	"testing"
 
-	"github.com/PFC-Validator/pledge-streamer/internal/comet"
+	"github.com/PFC-Validator/pledge-streamer/comet"
 	"github.com/PFC-Validator/pledge-streamer/internal/store"
 )
 
@@ -71,5 +71,22 @@ func TestBackfillSkipsCoverageAndKeepsPartialBatch(t *testing.T) {
 	}
 	if want := [][]int64{{20, 19}, {16, 14}}; !reflect.DeepEqual(f.written, want) {
 		t.Fatalf("committed heights: got %v, want %v", f.written, want)
+	}
+}
+
+func TestOldestFirstSkipsCoverageAndResumesPartialBatch(t *testing.T) {
+	f := &fakeArchive{fail: 16, covered: []store.Range{{Start: 12, End: 13}, {Start: 18, End: 19}}}
+	job := New(f, f, 1, 1, 4).OldestFirst()
+	if err := job.Backfill(t.Context(), 10, 20); err == nil {
+		t.Fatal("expected failure at 16")
+	}
+	if !reflect.DeepEqual(f.history, []int64{10, 11, 14, 15, 16, 17}) || !reflect.DeepEqual(f.written, [][]int64{{10, 11}, {14, 15, 17}}) {
+		t.Fatal(f.history, f.written)
+	}
+	f.fail = 0
+	f.history = nil
+	f.covered = []store.Range{{Start: 10, End: 15}, {Start: 17, End: 19}}
+	if err := job.Backfill(t.Context(), 10, 20); err != nil || !reflect.DeepEqual(f.history, []int64{16, 20}) {
+		t.Fatal(f.history, err)
 	}
 }

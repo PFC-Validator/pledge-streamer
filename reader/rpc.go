@@ -6,7 +6,7 @@ import (
 	"log"
 	"time"
 
-	"github.com/PFC-Validator/pledge-streamer/internal/comet"
+	"github.com/PFC-Validator/pledge-streamer/comet"
 )
 
 // Follow reads a trusted Comet RPC. WebSocket notifications only wake the

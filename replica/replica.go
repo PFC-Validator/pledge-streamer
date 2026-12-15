@@ -45,11 +45,23 @@ type scope struct {
 	Profile      string `json:"profile,omitempty"`
 }
 
+// Keys are one-based to distinguish the start of a height from item (0,0).
+type itemKey struct {
+	Tx    int64 `json:"tx"`
+	Index int64 `json:"index"`
+}
+
+func (k itemKey) valid() bool {
+	return k == (itemKey{}) || (k.Tx > 0 && k.Tx <= 1<<31 && k.Index > 0 && k.Index <= 1<<31)
+}
+
 type cursor struct {
 	scope
-	Height int64  `json:"height"`
-	Hash   string `json:"block_hash"`
-	Digest string `json:"digest"`
+	Height int64   `json:"height"`
+	Hash   string  `json:"block_hash"`
+	Digest string  `json:"digest"`
+	Start  itemKey `json:"start,omitzero"`
+	Next   itemKey `json:"next,omitzero"`
 }
 
 func (c cursor) encode() string {
@@ -106,8 +118,11 @@ func parse(v url.Values) (query, error) {
 		if err != nil || json.Unmarshal(b, &c) != nil || c.Schema != 1 || c.Height < 1 || c.Height >= math.MaxInt64-1 || len(c.Hash) != 64 || len(c.Digest) != 64 || c.encode() != raw {
 			return q, invalid
 		}
+		if !c.Start.valid() || !c.Next.valid() || (needsProfile && (c.Start != (itemKey{}) || c.Next != (itemKey{}))) {
+			return q, invalid
+		}
 		q.after = &c
-		q.from = c.Height + 1
+		q.from = c.resumeHeight()
 	}
 	return q, nil
 }
@@ -117,7 +132,16 @@ type interval struct {
 	End   int64 `json:"end_height"`
 }
 
+func (c cursor) resumeHeight() int64 {
+	if c.Next != (itemKey{}) {
+		return c.Height
+	}
+	return c.Height + 1
+}
+
 type entry struct {
+	Start  itemKey         `json:"start,omitzero"`
+	Next   itemKey         `json:"next,omitzero"`
 	Height int64           `json:"height"`
 	Hash   string          `json:"block_hash"`
 	Digest string          `json:"digest"`
@@ -137,23 +161,95 @@ type page struct {
 	After   string     `json:"after,omitempty"`
 }
 
-// A cursor covers the entire height, even when a view contains zero rows.
-// Restrict joined rows to the same partition and preserve source ordering.
+const budget = 16 << 20
+const chunkRows = 4096
+
+// Each topic returns ordered rows. Never aggregate the whole height in SQL.
 var views = map[string]string{
-	"transfers": `(SELECT COALESCE(jsonb_agg(jsonb_build_object(
-		'tx_index',t.tx_index,'transfer_index',t.transfer_index,'event_index',t.event_index,
-		'sender',t.sender,'recipient',t.recipient,'denom',t.denom,'amount',t.amount::text)
-		ORDER BY t.tx_index,t.transfer_index),'[]'::jsonb)
-		FROM transfers t WHERE t.incarnation_id=b.incarnation_id AND t.block_month=b.block_month AND t.height=b.height)`,
-	"contracts": `(SELECT COALESCE(jsonb_agg(jsonb_build_object(
-		'tx_index',m.tx_index,'message_index',m.message_index,'contract',m.contract_address,
-		'sender',m.sender,'type_url',m.type_url,'body',m.body,'result_code',t.result_code)
-		ORDER BY m.tx_index,m.message_index),'[]'::jsonb)
-		FROM messages m JOIN transactions t USING(incarnation_id,block_month,height,tx_index)
-		WHERE m.incarnation_id=b.incarnation_id AND m.block_month=b.block_month
-		AND m.height=b.height AND m.contract_address IS NOT NULL)`,
-	"state": `(SELECT changes FROM readnode_changes c WHERE c.incarnation_id=b.incarnation_id
-		AND c.height=b.height AND c.block_hash=b.block_hash AND c.profile=$4)`,
+	"transfers": `SELECT t.tx_index,t.transfer_index,jsonb_build_object(
+ 'tx_index',t.tx_index,'transfer_index',t.transfer_index,'event_index',t.event_index,
+ 'sender',t.sender,'recipient',t.recipient,'denom',t.denom,'amount',t.amount::text)
+ FROM transfers t WHERE t.incarnation_id=$1 AND t.block_month=$2 AND t.height=$3
+ AND (t.tx_index,t.transfer_index)>($4,$5) ORDER BY t.tx_index,t.transfer_index LIMIT $6`,
+	"contracts": `SELECT m.tx_index,m.message_index,jsonb_build_object(
+ 'tx_index',m.tx_index,'message_index',m.message_index,'contract',m.contract_address,
+ 'sender',m.sender,'type_url',m.type_url,'body',m.body,'result_code',t.result_code)
+ FROM messages m JOIN transactions t USING(incarnation_id,block_month,height,tx_index)
+ WHERE m.incarnation_id=$1 AND m.block_month=$2 AND m.height=$3 AND m.contract_address IS NOT NULL
+ AND (m.tx_index,m.message_index)>($4,$5) ORDER BY m.tx_index,m.message_index LIMIT $6`,
+	"state": `SELECT changes FROM readnode_changes WHERE incarnation_id=$1 AND height=$2 AND block_hash=decode($3,'hex') AND profile=$4`,
+}
+
+type block struct {
+	Height       int64
+	Hash, Parent string
+	Month        time.Time
+}
+
+func (e entry) cursor(sc scope) cursor {
+	return cursor{scope: sc, Height: e.Height, Hash: e.Hash, Digest: e.Digest, Start: e.Start, Next: e.Next}
+}
+
+func (s service) chunk(ctx context.Context, tx pgx.Tx, b block, q query, start itemKey) (entry, error) {
+	e := entry{Height: b.Height, Hash: b.Hash, Start: start}
+	if q.topic == "state" {
+		err := tx.QueryRow(ctx, views[q.topic], s.id, b.Height, b.Hash, q.profile).Scan(&e.Items)
+		if errors.Is(err, pgx.ErrNoRows) {
+			return e, nil
+		}
+		if err != nil {
+			return e, err
+		}
+		if len(e.Items) == 0 || e.Items[0] != '[' {
+			e.Items = nil
+			return e, nil
+		}
+		if len(e.Items) > budget {
+			return e, tooLarge
+		}
+	} else {
+		rows, err := tx.Query(ctx, views[q.topic], s.id, b.Month, b.Height, start.Tx-1, start.Index-1, chunkRows+1)
+		if err != nil {
+			return e, err
+		}
+		defer rows.Close()
+		e.Items = json.RawMessage{'['}
+		last := start
+		for n := 0; rows.Next(); n++ {
+			var key itemKey
+			var item json.RawMessage
+			if err := rows.Scan(&key.Tx, &key.Index, &item); err != nil {
+				return e, err
+			}
+			if n == chunkRows || len(e.Items)+len(item)+2 > budget {
+				if n == 0 {
+					return e, tooLarge
+				}
+				e.Next = last
+				break
+			}
+			if n > 0 {
+				e.Items = append(e.Items, ',')
+			}
+			e.Items = append(e.Items, item...)
+			last = itemKey{key.Tx + 1, key.Index + 1}
+		}
+		if err := rows.Err(); err != nil {
+			return e, err
+		}
+		e.Items = append(e.Items, ']')
+	}
+	compact, err := json.Marshal(e.Items)
+	if err != nil {
+		return e, err
+	}
+	if len(compact) > budget {
+		return e, tooLarge
+	}
+	e.Items = compact
+	hash := sha256.Sum256(compact)
+	e.Digest = hex.EncodeToString(hash[:])
+	return e, nil
 }
 
 func (s service) read(ctx context.Context, q query, coverage bool) (page, error) {
@@ -206,7 +302,7 @@ func (s service) read(ctx context.Context, q query, coverage bool) (page, error)
 	p.Lag = p.Tip - next + 1
 	first := next
 	if q.after != nil && q.after.Height >= p.Earliest {
-		first--
+		first = q.after.Height
 	}
 	last := min(p.Tip, next+min(q.limit-1, math.MaxInt64-next))
 	if next < p.Earliest {
@@ -216,70 +312,64 @@ func (s service) read(ctx context.Context, q query, coverage bool) (page, error)
 	if first > last {
 		return p, nil
 	}
-	args := []any{s.id, first, last}
-	if q.profile != "" {
-		args = append(args, q.profile)
-	}
-	rows, err := tx.Query(ctx, `SELECT b.height,encode(b.block_hash,'hex'),COALESCE(encode(b.parent_hash,'hex'),''),`+views[q.topic]+`
-		FROM blocks b WHERE b.incarnation_id=$1 AND b.height BETWEEN $2 AND $3 ORDER BY b.height`, args...)
+	rows, err := tx.Query(ctx, `SELECT height,encode(block_hash,'hex'),COALESCE(encode(parent_hash,'hex'),''),block_month
+ FROM blocks WHERE incarnation_id=$1 AND height BETWEEN $2 AND $3 ORDER BY height`, s.id, first, last)
 	if err != nil {
 		return p, err
 	}
-	defer rows.Close()
-	var previous string
+	blocks, err := pgx.CollectRows(rows, pgx.RowToStructByPos[block])
+	if err != nil {
+		return p, err
+	}
+	previous := ""
 	if q.after != nil {
 		previous = q.after.Hash
 	}
-	const budget = 16 << 20
-	total := 0
-	expect := first
-	for rows.Next() {
-		var e entry
-		var parent string
-		if err = rows.Scan(&e.Height, &e.Hash, &parent, &e.Items); err != nil {
-			return p, err
+	expect, total := first, 0
+	for _, b := range blocks {
+		if b.Height != expect {
+			p.Gap = &interval{expect, b.Height - 1}
+			return p, nil
 		}
-		if e.Height != expect {
-			p.Gap = &interval{expect, e.Height - 1}
-			break
+		expect++
+		var start itemKey
+		if q.after != nil && b.Height == q.after.Height {
+			prior, err := s.chunk(ctx, tx, b, q, q.after.Start)
+			if err != nil {
+				return p, err
+			}
+			if prior.cursor(p.scope) != *q.after {
+				return p, conflict
+			}
+			if b.Height < next {
+				continue
+			}
+			start = q.after.Next
+		} else if previous != "" && b.Parent != previous {
+			return p, conflict
 		}
-		if len(e.Items) == 0 || e.Items[0] != '[' {
-			p.Gap = &interval{e.Height, e.Height}
-			break
-		}
-		e.Items, err = json.Marshal(e.Items)
+		e, err := s.chunk(ctx, tx, b, q, start)
 		if err != nil {
 			return p, err
 		}
-		hash := sha256.Sum256(e.Items)
-		e.Digest = hex.EncodeToString(hash[:])
-		c := cursor{p.scope, e.Height, e.Hash, e.Digest}
-		expect++
-		if e.Height < next {
-			if *q.after != c {
-				return p, conflict
-			}
-			continue
-		}
-		if previous != "" && parent != previous {
-			return p, conflict
+		if e.Items == nil {
+			p.Gap = &interval{b.Height, b.Height}
+			return p, nil
 		}
 		total += len(e.Items)
 		if total > budget {
-			if len(p.Entries) == 0 {
-				return p, tooLarge
-			}
-			break
+			return p, nil
 		}
-		previous = e.Hash
+		previous = b.Hash
 		p.Entries = append(p.Entries, e)
-		p.After = c.encode()
+		p.After = e.cursor(p.scope).encode()
 		p.Lag = p.Tip - e.Height
+		if e.Next != (itemKey{}) {
+			p.Lag++
+			return p, nil
+		}
 	}
-	if err = rows.Err(); err != nil {
-		return p, err
-	}
-	if p.Gap == nil && total <= budget && expect <= last {
+	if expect <= last {
 		p.Gap = &interval{expect, last}
 	}
 	return p, nil
@@ -340,8 +430,9 @@ func (s service) serve(w http.ResponseWriter, r *http.Request) {
 		started = true
 		if len(p.Entries) > 0 {
 			last := p.Entries[len(p.Entries)-1]
-			q.after = &cursor{p.scope, last.Height, last.Hash, last.Digest}
-			q.from = last.Height + 1
+			c := last.cursor(p.scope)
+			q.after = &c
+			q.from = c.resumeHeight()
 			if p.Lag > 0 {
 				continue
 			}

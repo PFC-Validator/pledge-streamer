@@ -87,6 +87,24 @@ func TestReplica(t *testing.T) {
 	if len(p.Entries) != 1 || !strings.Contains(string(p.Entries[0].Items), `"9223372036854775809"`) || p.After == "" {
 		t.Fatalf("transfer %+v", p)
 	}
+	// A busy height resumes at the next key without repeating the boundary row.
+	_, err = s.Pool().Exec(ctx, `INSERT INTO transfers(incarnation_id,block_month,height,tx_index,transfer_index,event_index,sender,recipient,denom,amount)
+ SELECT incarnation_id,block_month,height,tx_index,n,event_index,sender,recipient,denom,amount
+ FROM transfers CROSS JOIN generate_series(1,4096) n WHERE height=10 AND transfer_index=0`)
+	check(err)
+	firstPart := get("/entries?topic=transfers", 200)
+	if len(firstPart.Entries) != 1 || firstPart.Entries[0].Next.Index != chunkRows || firstPart.Lag != 1 {
+		t.Fatal("missing continuation")
+	}
+	rest := get("/entries?topic=transfers&after="+firstPart.After, 200)
+	if len(rest.Entries) != 1 || rest.Entries[0].Height != 10 || rest.Lag != 0 || !strings.Contains(string(rest.Entries[0].Items), `"transfer_index":4096`) {
+		t.Fatal("incorrect continuation")
+	}
+	if done := get("/entries?topic=transfers&after="+rest.After, 200); len(done.Entries) > 0 {
+		t.Fatal("repeated height")
+	}
+	_, err = s.Pool().Exec(ctx, "DELETE FROM transfers WHERE height=10 AND transfer_index>0")
+	check(err)
 	get("/entries?topic=contracts&after="+p.After, 409)
 	contract := get("/entries?topic=contracts", 200)
 	if !strings.Contains(string(contract.Entries[0].Items), "wasm1") {
