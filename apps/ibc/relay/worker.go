@@ -17,6 +17,7 @@ import (
 )
 
 type Config struct {
+	IBCOnly     *IBCOnly          `json:"ibc_only,omitempty"`
 	Profile     string            `json:"profile,omitempty"`
 	Standby     bool              `json:"standby,omitempty"`
 	Chain       string            `json:"chain_id"`
@@ -31,18 +32,21 @@ type Config struct {
 }
 
 func (c Config) validate(live bool) (string, error) {
+	if c.IBCOnly != nil {
+		return "", c.validateOnly(live)
+	}
 	if c.Standby || c.Profile != "" || c.Chain == ibc.Pledge2Chain {
 		return "", c.validateStandby(live)
 	}
-	prefix := map[string]string{"phoenix-1": "terra", "injective-1": "inj", "osmosis-1": "osmo"}[c.Chain]
-	if prefix == "" || len(c.Peers) == 0 || len(c.Peers) > 2 || c.Mesh.Listen == "" {
+	prefix := map[string]string{"phoenix-1": "terra", "injective-1": "inj", "secret-4": "secret", "osmosis-1": "osmo"}[c.Chain]
+	if prefix == "" || len(c.Peers) == 0 || len(c.Peers) > 3 || c.Mesh.Listen == "" {
 		return "", errors.New("missing supported local chain, peer or listen address")
 	}
 	if _, err := ibc.New(c.Chain, c.Routes); err != nil {
 		return "", err
 	}
 	for id, url := range c.Peers {
-		if id == c.Chain || id != "phoenix-1" && id != "osmosis-1" && id != "injective-1" || !validEndpoint(url, false) {
+		if id == c.Chain || id != "phoenix-1" && id != "osmosis-1" && id != "injective-1" && id != "secret-4" || !validEndpoint(url, false) {
 			return "", errors.New("invalid peer")
 		}
 		found := false
@@ -80,6 +84,9 @@ func Run(ctx context.Context, c Config, live bool) error {
 	signer, err := c.validate(live)
 	if err != nil {
 		return err
+	}
+	if c.IBCOnly != nil {
+		return runOnly(ctx, c)
 	}
 	if c.Standby {
 		return runStandby(ctx, c, false)

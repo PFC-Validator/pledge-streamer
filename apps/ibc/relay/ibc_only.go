@@ -1,0 +1,607 @@
+package relay
+
+import (
+	"bytes"
+	"context"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"log/slog"
+	"net/http"
+	"net/url"
+	"os"
+	"path/filepath"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/PFC-Validator/pledge-streamer/apps/ibc"
+	verify "github.com/PFC-Validator/pledge-streamer/apps/ibc/relay/light"
+	"github.com/PFC-Validator/pledge-streamer/apps/ibc/relay/proof"
+	cbytes "github.com/cometbft/cometbft/libs/bytes"
+	cjson "github.com/cometbft/cometbft/libs/json"
+	cmlight "github.com/cometbft/cometbft/light"
+	rpc "github.com/cometbft/cometbft/rpc/client"
+	cmhttp "github.com/cometbft/cometbft/rpc/client/http"
+	core "github.com/cometbft/cometbft/rpc/core/types"
+	cm "github.com/cometbft/cometbft/types"
+	client "github.com/cosmos/ibc-go/v8/modules/core/02-client/types"
+	commitment "github.com/cosmos/ibc-go/v8/modules/core/23-commitment/types"
+	"golang.org/x/sync/errgroup"
+)
+
+// IBCOnly is a verified, read-only Source for a relay. There is no ABCI
+// application or signing key here. Genesis and validator state stay remote.
+type IBCOnly struct {
+	Providers  []string `json:"providers"`
+	BlockPeers []string `json:"block_peers"`
+	Height     int64    `json:"trusted_height"`
+	Hash       string   `json:"trusted_hash"`
+	Period     int64    `json:"trust_seconds"`
+	File       string   `json:"checkpoint"`
+}
+
+func (c Config) validateOnly(live bool) error {
+	o := c.IBCOnly
+	if c.Mesh != (Mesh{}) && c.Mesh.Listen == "" {
+		return errors.New("mesh listener required")
+	}
+	if live || c.Tx != nil || c.Standby || c.Profile != "" || c.Journal != "" || c.MaxAttempts != 0 || c.Chain == ibc.Pledge2Chain || len(c.Peers) != 0 || c.Feed != "" || !validEndpoint(c.RPC, true) {
+		return errors.New("IBC-only requires a dedicated loopback reader, no signing or broadcasting")
+	}
+	if _, err := ibc.New(c.Chain, c.Routes); err != nil {
+		return err
+	}
+	for _, r := range c.Routes {
+		if r.A.Chain != c.Chain && r.B.Chain != c.Chain {
+			return errors.New("unrelated route")
+		}
+	}
+	b, err := hex.DecodeString(o.Hash)
+	if err != nil || len(b) != 32 || o.Height < 3 || o.Period < 120 || o.Period > 30*86400 || !filepath.IsAbs(o.File) || len(o.Providers) == 0 || len(o.Providers) > 8 || len(o.BlockPeers) > 8 {
+		return errors.New("invalid IBC-only anchor, checkpoint, or provider count")
+	}
+	for _, addr := range o.Providers {
+		u, e := url.Parse(addr)
+		if e != nil || u.Scheme != "https" || u.Hostname() == "" || u.User != nil || u.RawQuery != "" || u.Fragment != "" {
+			return errors.New("expected HTTPS RPC provider")
+		}
+	}
+	for _, addr := range o.BlockPeers {
+		if err := validatePeer(addr); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+type onlyStatus struct {
+	Chain       string    `json:"chain_id"`
+	Height      int64     `json:"verified_height"`
+	Hash        string    `json:"block_hash"`
+	Time        time.Time `json:"block_time"`
+	Provider    string    `json:"provider"`
+	P2P         int64     `json:"p2p_blocks"`
+	P2PHeight   int64     `json:"p2p_height"`
+	P2PTxs      int64     `json:"p2p_transactions"`
+	Peer        string    `json:"last_peer"`
+	Fallback    int64     `json:"rpc_fallback_blocks"`
+	Failures    int64     `json:"failed_checks"`
+	Paths       int       `json:"verified_paths"`
+	ProofHeight int64     `json:"verified_store_height"`
+	Packets     int64     `json:"verified_packets"`
+	Unproven    int64     `json:"unproven_hints"`
+	Broadcast   bool      `json:"broadcast"`
+}
+type checkpointOnly struct {
+	Chain    string
+	Pin      string
+	Header   cm.SignedHeader
+	Snapshot ibc.Snapshot
+}
+type checkedBlock struct {
+	header     cm.SignedHeader
+	validators *cm.ValidatorSet
+}
+type onlyReader struct {
+	cfg      Config
+	sources  []Source
+	observer *ibc.Observer
+	// Only the sync loop mutates the trust chain. Published headers are immutable.
+	last    *checkedBlock
+	mu      sync.RWMutex
+	status  onlyStatus
+	active  int
+	history map[int64]*checkedBlock
+}
+
+func (o *onlyReader) ready() bool {
+	s := o.state()
+	return s.Height > 0 && s.Paths == len(o.cfg.Routes) && s.ProofHeight > 0 && s.Height-s.ProofHeight <= 10 && time.Since(s.Time) < time.Minute && time.Until(s.Time) < 10*time.Second
+}
+func (o *onlyReader) state() onlyStatus { o.mu.RLock(); defer o.mu.RUnlock(); return o.status }
+func (o *onlyReader) snapshot(context.Context) (ibc.Snapshot, error) {
+	if !o.ready() {
+		return ibc.Snapshot{}, errors.New("verified source not ready")
+	}
+	return o.observer.Snapshot(), nil
+}
+
+func (o *onlyReader) restore() error {
+	cfg := o.cfg.IBCOnly
+	raw, e := os.ReadFile(cfg.File)
+	if os.IsNotExist(e) {
+		return nil
+	}
+	if e != nil {
+		return e
+	}
+	var x checkpointOnly
+	if cjson.Unmarshal(raw, &x) != nil || x.Chain != o.cfg.Chain || x.Pin != cfg.Hash || x.Header.Header == nil || x.Header.Commit == nil || x.Header.ValidateBasic(x.Chain) != nil || x.Header.Height < cfg.Height || x.Header.Height == cfg.Height && !strings.EqualFold(x.Header.Header.Hash().String(), cfg.Hash) {
+		return errors.New("invalid IBC-only checkpoint")
+	}
+	if e = o.observer.Restore(x.Snapshot, x.Header.Height-1); e != nil {
+		return e
+	}
+	o.last = &checkedBlock{header: x.Header}
+	return nil
+}
+func (o *onlyReader) save(h cm.SignedHeader) error {
+	cfg := o.cfg.IBCOnly
+	b, e := cjson.Marshal(checkpointOnly{o.cfg.Chain, cfg.Hash, h, o.observer.Snapshot()})
+	if e != nil {
+		return e
+	}
+	f, e := os.CreateTemp(filepath.Dir(cfg.File), ".ibc-")
+	if e != nil {
+		return e
+	}
+	defer os.Remove(f.Name())
+	_, e = f.Write(b)
+	if e = errors.Join(e, f.Sync(), f.Close()); e != nil {
+		return e
+	}
+	return os.Rename(f.Name(), cfg.File)
+}
+
+var errAwaitCommit = errors.New("awaiting next commit")
+
+func (o *onlyReader) checked(ctx context.Context, n Source, h *int64, prev *checkedBlock, now time.Time) (*checkedBlock, error) {
+	// At the live edge, an announced block may precede RPC publication.
+	// A matching, still fresh tip is normal. Do not charge the fallback
+	// endpoint for a block which has not been published yet.
+	request := h
+	if prev != nil && h != nil && *h == prev.header.Height+1 && now.Sub(prev.header.Time) < 25*time.Second {
+		request = nil
+	}
+	r, e := n.Commit(ctx, request)
+	if e == nil && request == nil && h != nil && r != nil && r.Header != nil && r.Commit != nil {
+		if r.Height == prev.header.Height && r.SignedHeader.ValidateBasic(o.cfg.Chain) == nil && bytes.Equal(r.Header.Hash(), prev.header.Header.Hash()) {
+			return nil, errAwaitCommit
+		}
+		if r.Height > *h {
+			r, e = n.Commit(ctx, h)
+		}
+	}
+	if e != nil {
+		return nil, e
+	}
+	if r == nil || r.Header == nil || r.Commit == nil || r.SignedHeader.ValidateBasic(o.cfg.Chain) != nil || len(r.AppHash) != 32 || r.Time.After(now.Add(10*time.Second)) || h != nil && r.Height != *h {
+		return nil, errors.New("invalid signed header")
+	}
+	conf := o.cfg.IBCOnly
+	period := time.Duration(conf.Period) * time.Second
+	if now.Sub(r.Time) >= period {
+		return nil, errors.New("header outside trust period")
+	}
+	if prev == nil && (r.Height != conf.Height || !strings.EqualFold(r.Header.Hash().String(), conf.Hash)) {
+		return nil, errors.New("checkpoint hash mismatch")
+	}
+	var vals *cm.ValidatorSet
+	if prev != nil && prev.validators != nil && bytes.Equal(prev.header.ValidatorsHash, r.ValidatorsHash) {
+		vals = prev.validators
+	} else {
+		vals, e = verify.Validators(ctx, n, r.Height, r.ValidatorsHash)
+		if e != nil {
+			return nil, e
+		}
+	}
+	if prev == nil {
+		e = vals.VerifyCommitLight(o.cfg.Chain, r.Commit.BlockID, r.Height, r.Commit)
+	} else {
+		if r.Height <= prev.header.Height {
+			return nil, errors.New("non-increasing height")
+		}
+		if r.Height == prev.header.Height+1 && !r.LastBlockID.Equals(prev.header.Commit.BlockID) {
+			return nil, errors.New("parent mismatch")
+		}
+		if prev.validators == nil && r.Height != prev.header.Height+1 {
+			prev.validators, e = verify.Validators(ctx, n, prev.header.Height, prev.header.ValidatorsHash)
+			if e != nil {
+				return nil, e
+			}
+		}
+		e = cmlight.Verify(&prev.header, prev.validators, &r.SignedHeader, vals, period, now, 10*time.Second, cmlight.DefaultTrustLevel)
+	}
+	if e != nil {
+		return nil, e
+	}
+	return &checkedBlock{r.SignedHeader, vals}, nil
+}
+
+// Always request the actual proof, including for channel and connection
+// metadata that a full node would normally read from its own store.
+type checkedStore struct {
+	source Source
+	header cm.SignedHeader
+}
+
+func (s checkedStore) ABCIQueryWithOptions(ctx context.Context, path string, key cbytes.HexBytes, opts rpc.ABCIQueryOptions) (*core.ResultABCIQuery, error) {
+	if path != "/store/ibc/key" || len(key) == 0 || opts.Height != s.header.Height-1 || opts.Height < 2 {
+		return nil, errors.New("unverified query height or path")
+	}
+	opts.Prove = true
+	v, e := s.source.ABCIQueryWithOptions(ctx, path, key, opts)
+	if e != nil {
+		return nil, e
+	}
+	if v == nil || v.Response.Code != 0 || v.Response.Height != opts.Height || !bytes.Equal(key, v.Response.Key) || v.Response.ProofOps == nil {
+		return nil, errors.New("wrong IBC proof response")
+	}
+	p, e := commitment.ConvertProofs(v.Response.ProofOps)
+	if e != nil {
+		return nil, e
+	}
+	root := commitment.NewMerkleRoot(s.header.AppHash)
+	route := commitment.NewMerklePath("ibc", string(key))
+	if len(v.Response.Value) > 0 {
+		e = p.VerifyMembership(commitment.GetSDKSpecs(), root, route, v.Response.Value)
+	} else {
+		e = p.VerifyNonMembership(commitment.GetSDKSpecs(), root, route)
+	}
+	if e != nil {
+		return nil, e
+	}
+	return v, nil
+}
+
+// ABCI events are hints. Only the deterministic result fields are hashed.
+// Reconstruct packet bytes and require membership before counting a proof.
+func (o *onlyReader) packetProofs(ctx context.Context, s checkedStore, res *core.ResultBlockResults) (int64, int64) {
+	var ok, bad int64
+	events := o.observer.Snapshot().Events
+	for i := len(events) - 1; i >= 0 && events[i].Height == res.Height; i-- {
+		event := events[i]
+		kind := "recv"
+		switch event.Kind {
+		case ibc.Send:
+		case ibc.WriteAck:
+			kind = "ack"
+		default:
+			continue
+		}
+		if ok+bad >= 16 {
+			bad++
+			continue
+		}
+		p, ack, e := extract(res, event)
+		if e == nil {
+			h := client.NewHeight(client.ParseChainID(o.cfg.Chain), uint64(s.header.Height))
+			_, e = proof.Build(ctx, s, kind, p, ack, h, s.header.AppHash, "verify-only")
+		}
+		if e != nil {
+			bad++
+		} else {
+			ok++
+		}
+	}
+	return ok, bad
+}
+
+func (o *onlyReader) step(ctx context.Context, index int, block blockHint) error {
+	n := o.sources[index]
+	now := time.Now()
+	prev := o.last
+	if prev == nil {
+		anchor, err := o.checked(ctx, n, &o.cfg.IBCOnly.Height, nil, now)
+		if err != nil {
+			return fmt.Errorf("anchor: %w", err)
+		}
+		prev = anchor
+	}
+	var target *int64
+	next := prev.header.Height + 1
+	if block.block != nil {
+		if block.block.Height < next {
+			return nil
+		}
+		target = &block.block.Height
+	}
+	// Bootstrap from the pin to a recent verified tip. After that, read every
+	// height in order, including missed blocks on restart. Never skip a gap.
+	if o.last != nil {
+		target = &next
+	}
+	tip, e := o.checked(ctx, n, target, prev, now)
+	if e != nil {
+		return fmt.Errorf("commit: %w", e)
+	}
+	matched := block.block != nil && block.block.Height == tip.header.Height
+	if matched && !bytes.Equal(block.block.Hash(), tip.header.Header.Hash()) {
+		return errors.New("P2P block differs from verified header")
+	}
+	s := checkedStore{n, tip.header}
+	h := tip.header.Height - 1
+	status := o.state()
+	if status.Provider != o.cfg.IBCOnly.Providers[index] || status.ProofHeight == 0 || h-status.ProofHeight >= 10 {
+		for _, r := range o.cfg.Routes {
+			if r.B.Chain == o.cfg.Chain {
+				r.A, r.B = r.B, r.A
+			}
+			if e := verifyPath(ctx, s, r.A, r.B, h); e != nil {
+				return fmt.Errorf("%s: %w", r.A.Channel, e)
+			}
+		}
+		status.ProofHeight = h
+		status.Paths = len(o.cfg.Routes)
+	}
+	res, e := n.BlockResults(ctx, &h)
+	if e != nil {
+		return fmt.Errorf("results: %w", e)
+	}
+	if e = checkResults(res, tip.header); e != nil {
+		return e
+	}
+	raw, e := cjson.Marshal(res)
+	if e != nil {
+		return e
+	}
+	o.observer.Observe(o.cfg.Chain, h, "rpc", tip.header.Time, raw)
+	snap := o.observer.Snapshot()
+	if len(snap.Blocks) == 0 || snap.Blocks[len(snap.Blocks)-1].Height != h {
+		return errors.New("invalid result feed")
+	}
+	ok, bad := o.packetProofs(ctx, s, res)
+	if e = o.save(tip.header); e != nil {
+		return fmt.Errorf("checkpoint: %w", e)
+	}
+	status.Height = tip.header.Height
+	status.Hash = tip.header.Header.Hash().String()
+	status.Time = tip.header.Time
+	status.Provider = o.cfg.IBCOnly.Providers[index]
+	if matched {
+		status.P2P++
+		status.Peer = block.peer
+		status.P2PHeight = status.Height
+		status.P2PTxs += int64(len(block.block.Data.Txs))
+	} else {
+		status.Fallback++
+	}
+	status.Packets += ok
+	status.Unproven += bad
+	o.last = tip
+	o.mu.Lock()
+	o.status = status
+	o.active = index
+	o.history[status.Height] = tip
+	delete(o.history, status.Height-ibc.MaxBlocks)
+	o.mu.Unlock()
+	if status.ProofHeight == h || ok+bad > 0 || status.P2P == 1 && matched {
+		slog.Info("verified IBC-only block", "chain", status.Chain, "height", status.Height, "store_height", status.ProofHeight, "p2p_blocks", status.P2P, "packets", ok, "unproven", bad)
+	}
+	return nil
+}
+
+func checkResults(res *core.ResultBlockResults, tip cm.SignedHeader) error {
+	if res == nil || res.Height != tip.Height-1 {
+		return errors.New("wrong result height")
+	}
+	for _, tx := range res.TxsResults {
+		if tx == nil {
+			return errors.New("missing tx result")
+		}
+	}
+	if !bytes.Equal(cm.NewResults(res.TxsResults).Hash(), tip.LastResultsHash) {
+		return errors.New("transaction results hash mismatch")
+	}
+	return nil
+}
+
+func (o *onlyReader) lookup(h *int64) (*checkedBlock, Source, error) {
+	o.mu.RLock()
+	defer o.mu.RUnlock()
+	height := o.status.Height
+	if h != nil {
+		height = *h
+	}
+	b := o.history[height]
+	if b == nil {
+		return nil, nil, errors.New("outside verified header window")
+	}
+	return b, o.sources[o.active], nil
+}
+func (o *onlyReader) Commit(_ context.Context, h *int64) (*core.ResultCommit, error) {
+	b, _, e := o.lookup(h)
+	if e != nil {
+		return nil, e
+	}
+	return &core.ResultCommit{SignedHeader: b.header}, nil
+}
+func (o *onlyReader) Validators(ctx context.Context, h *int64, page, per *int) (*core.ResultValidators, error) {
+	// An ICS-07 update needs the validator set immediately after the
+	// counterparty's trusted height, which may predate the local ring.
+	// The receiving light client authenticates these pages against its
+	// trusted NextValidatorsHash before using any of their voting power.
+	tip, n, e := o.lookup(nil)
+	if e != nil {
+		return nil, e
+	}
+	if h == nil {
+		h = &tip.header.Height
+	}
+	if *h < 1 || *h > tip.header.Height || page != nil && (*page < 1 || *page > 10000) || per != nil && (*per < 1 || *per > 100) {
+		return nil, errors.New("invalid validator request")
+	}
+	return n.Validators(ctx, h, page, per)
+}
+func (o *onlyReader) BlockResults(ctx context.Context, h *int64) (*core.ResultBlockResults, error) {
+	if h == nil {
+		return nil, errors.New("height required")
+	}
+	next := *h + 1
+	b, n, e := o.lookup(&next)
+	if e != nil {
+		return nil, e
+	}
+	r, e := n.BlockResults(ctx, h)
+	if e != nil {
+		return nil, e
+	}
+	return r, checkResults(r, b.header)
+}
+func (o *onlyReader) ABCIQueryWithOptions(ctx context.Context, path string, key cbytes.HexBytes, opts rpc.ABCIQueryOptions) (*core.ResultABCIQuery, error) {
+	next := opts.Height + 1
+	b, n, e := o.lookup(&next)
+	if e != nil {
+		return nil, e
+	}
+	return (checkedStore{n, b.header}).ABCIQueryWithOptions(ctx, path, key, opts)
+}
+
+func (o *onlyReader) loop(ctx context.Context, blocks <-chan blockHint) error {
+	timer := time.NewTimer(0)
+	defer timer.Stop()
+	var pending blockHint
+	for {
+		var hint blockHint
+		select {
+		case <-ctx.Done():
+			return nil
+		case hint = <-blocks:
+		case <-timer.C:
+			hint = pending
+			pending = blockHint{}
+		}
+		if hint.block != nil && (hint.block.Height <= o.cfg.IBCOnly.Height || o.last != nil && hint.block.Height <= o.last.header.Height) {
+			continue
+		}
+		success, waiting := false, false
+		for i := range o.sources {
+			idx := (o.active + i) % len(o.sources)
+			check, cancel := context.WithTimeout(ctx, 45*time.Second)
+			err := o.step(check, idx, hint)
+			cancel()
+			if errors.Is(err, errAwaitCommit) {
+				waiting = true
+				pending = hint
+				break
+			}
+			if err == nil {
+				pending = blockHint{}
+				success = true
+				break
+			}
+			if ctx.Err() != nil {
+				return nil
+			}
+			o.mu.Lock()
+			o.status.Failures++
+			o.mu.Unlock()
+			slog.Warn("IBC-only deferred", "provider", idx, "err", err)
+		}
+		delay := 4 * time.Second
+		if waiting {
+			delay = 2 * time.Second
+		}
+		if success {
+			delay = 9 * time.Second
+			if len(o.cfg.IBCOnly.BlockPeers) == 0 {
+				delay = 6 * time.Second
+			}
+			if time.Since(o.last.header.Time) > 25*time.Second || hint.block != nil && hint.block.Height > o.last.header.Height {
+				delay = 200 * time.Millisecond
+			}
+		}
+		timer.Reset(delay)
+	}
+}
+func runOnly(ctx context.Context, c Config) error {
+	obs, e := ibc.New(c.Chain, c.Routes)
+	if e != nil {
+		return e
+	}
+	o := &onlyReader{cfg: c, observer: obs, history: map[int64]*checkedBlock{}, status: onlyStatus{Chain: c.Chain}}
+	if e = o.restore(); e != nil {
+		return e
+	}
+	for _, addr := range c.IBCOnly.Providers {
+		hc := &http.Client{Timeout: 8 * time.Second, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
+		n, e := cmhttp.NewWithClient(addr, "/websocket", hc)
+		if e != nil {
+			return e
+		}
+		o.sources = append(o.sources, n)
+	}
+	ctx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	group, run := errgroup.WithContext(ctx)
+	blocks := make(chan blockHint, 8)
+	for _, peer := range c.IBCOnly.BlockPeers {
+		group.Go(func() error {
+			for run.Err() == nil {
+				err := followBlocks(run, c.Chain, peer, blocks)
+				if run.Err() != nil {
+					break
+				}
+				slog.Warn("block peer retry", "err", err)
+				select {
+				case <-run.Done():
+					return nil
+				case <-time.After(15 * time.Second):
+				}
+			}
+			return nil
+		})
+	}
+	mux := http.NewServeMux()
+	mux.HandleFunc("GET /status", func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		json.NewEncoder(w).Encode(o.state())
+	})
+	mux.HandleFunc("GET /readyz", func(w http.ResponseWriter, r *http.Request) {
+		if !o.ready() {
+			http.Error(w, "waiting for verified IBC state", 503)
+			return
+		}
+		w.WriteHeader(204)
+	})
+	mux.Handle("/", readOnlyHandler(o, o.snapshot, true))
+	u, _ := url.Parse(c.RPC)
+	srv := &http.Server{Addr: u.Host, Handler: mux, ReadHeaderTimeout: 3 * time.Second, ReadTimeout: 5 * time.Second, WriteTimeout: 15 * time.Second, IdleTimeout: 30 * time.Second}
+	group.Go(func() error {
+		err := srv.ListenAndServe()
+		if errors.Is(err, http.ErrServerClosed) {
+			return nil
+		}
+		return err
+	})
+	group.Go(func() error { <-run.Done(); return srv.Close() })
+	if c.Mesh != (Mesh{}) {
+		tls, e := c.Mesh.config()
+		if e != nil {
+			return e
+		}
+		remote := &http.Server{Addr: c.Mesh.Listen, Handler: peerHandler(o, o.snapshot), TLSConfig: tls, ReadHeaderTimeout: 3 * time.Second, ReadTimeout: 5 * time.Second, WriteTimeout: 15 * time.Second, IdleTimeout: 30 * time.Second}
+		group.Go(func() error {
+			err := remote.ListenAndServeTLS("", "")
+			if errors.Is(err, http.ErrServerClosed) {
+				return nil
+			}
+			return err
+		})
+		group.Go(func() error { <-run.Done(); return remote.Close() })
+	}
+	group.Go(func() error { return o.loop(run, blocks) })
+	return group.Wait()
+}

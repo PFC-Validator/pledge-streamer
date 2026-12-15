@@ -165,13 +165,13 @@ func (b *builder) advance(from clienttypes.Height, state *tm.ConsensusState, to 
 		return nil, fmt.Errorf("source commit %d: %w", h, err)
 	}
 	trustedHeight := int64(from.RevisionHeight)
-	trustedVals, err := validators(b.ctx, b.rpc, trustedHeight+1, state.NextValidatorsHash)
+	trustedVals, err := Validators(b.ctx, b.rpc, trustedHeight+1, state.NextValidatorsHash)
 	if err != nil {
 		return nil, fmt.Errorf("trusted validator set at %d: %w", trustedHeight+1, err)
 	}
 	vals := trustedVals
 	if trustedHeight+1 != h {
-		vals, err = validators(b.ctx, b.rpc, h, head.ValidatorsHash)
+		vals, err = Validators(b.ctx, b.rpc, h, head.ValidatorsHash)
 		if err != nil {
 			return nil, fmt.Errorf("validator set at %d: %w", h, err)
 		}
@@ -210,7 +210,8 @@ func (b *builder) advance(from clienttypes.Height, state *tm.ConsensusState, to 
 	return header.ConsensusState(), nil
 }
 
-func validators(ctx context.Context, rpc RPC, h int64, hash []byte) (*cmtypes.ValidatorSet, error) {
+// Validators reads and hashes every validator page against a committed hash.
+func Validators(ctx context.Context, rpc RPC, h int64, hash []byte) (*cmtypes.ValidatorSet, error) {
 	const maxValidators = 10000
 	count, limit := 0, 100
 	var vals []*cmtypes.Validator

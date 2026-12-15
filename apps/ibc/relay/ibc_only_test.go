@@ -1,0 +1,156 @@
+package relay
+
+import (
+	"context"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/PFC-Validator/pledge-streamer/apps/ibc"
+	"github.com/PFC-Validator/pledge-streamer/apps/ibc/relay/tx"
+	abci "github.com/cometbft/cometbft/abci/types"
+	cmbytes "github.com/cometbft/cometbft/libs/bytes"
+	rpc "github.com/cometbft/cometbft/rpc/client"
+	core "github.com/cometbft/cometbft/rpc/core/types"
+	cm "github.com/cometbft/cometbft/types"
+	host "github.com/cosmos/ibc-go/v8/modules/core/24-host"
+)
+
+func sourceFixture(t *testing.T) (*onlyReader, *prepareNode) {
+	t.Helper()
+	a, b := ibc.End{Chain: "example-4", Channel: "channel-16"}, ibc.End{Chain: "phoenix-1", Channel: "channel-3"}
+	n := newPrepareNode(t, a, b, "07-tendermint-1", "07-tendermint-7")
+	n.seal(t, a.Chain, time.Now().UTC().Add(-time.Second))
+	c := Config{Chain: a.Chain, RPC: "http://127.0.0.1:8871", Routes: []ibc.Route{{A: a, B: b}}, IBCOnly: &IBCOnly{Providers: []string{"https://example.org/rpc"}, Period: 3600, Height: 3, Hash: n.tip.Header.Hash().String(), File: filepath.Join(t.TempDir(), "checkpoint")}}
+	obs, err := ibc.New(c.Chain, c.Routes)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return &onlyReader{cfg: c, observer: obs, sources: []Source{n}, history: map[int64]*checkedBlock{}}, n
+}
+func TestOnlyIsolation(t *testing.T) {
+	o, _ := sourceFixture(t)
+	if _, e := o.cfg.validate(false); e != nil {
+		t.Fatal(e)
+	}
+	if _, e := o.cfg.validate(true); e == nil {
+		t.Fatal("live mode accepted")
+	}
+	for _, change := range []func(*Config){
+		func(c *Config) { c.Tx = &tx.Config{} }, func(c *Config) { c.Standby = true }, func(c *Config) { c.RPC = "http://0.0.0.0:8871" },
+		func(c *Config) { c.IBCOnly.Providers = []string{"http://example.org"} }, func(c *Config) { c.IBCOnly.BlockPeers = []string{"bad@127.0.0.1:26656"} },
+		func(c *Config) { c.IBCOnly.Hash = "bad" }, func(c *Config) { c.Chain = ibc.Pledge2Chain }, func(c *Config) { c.IBCOnly.Period = 0 },
+	} {
+		c := o.cfg
+		v := *c.IBCOnly
+		c.IBCOnly = &v
+		change(&c)
+		if _, err := c.validate(false); err == nil {
+			t.Fatal("unsafe or invalid mode accepted")
+		}
+	}
+}
+func TestOnlyAnchor(t *testing.T) {
+	o, n := sourceFixture(t)
+	verify := func() error { _, e := o.checked(t.Context(), n, &o.cfg.IBCOnly.Height, nil, time.Now()); return e }
+	if err := verify(); err != nil {
+		t.Fatal(err)
+	}
+	if _, e := o.checked(t.Context(), n, nil, nil, time.Now().Add(2*time.Hour)); e == nil {
+		t.Fatal("expired pin")
+	}
+	pin := o.cfg.IBCOnly.Hash
+	o.cfg.IBCOnly.Hash = strings.Repeat("ff", 32)
+	if verify() == nil {
+		t.Fatal("wrong pin")
+	}
+	o.cfg.IBCOnly.Hash = pin
+	n.tip.Commit.Signatures[0].Signature[0] ^= 1
+	if verify() == nil {
+		t.Fatal("bad commit")
+	}
+}
+
+type tamperStore struct{ Source }
+
+func (s tamperStore) ABCIQueryWithOptions(ctx context.Context, p string, key cmbytes.HexBytes, opt rpc.ABCIQueryOptions) (*core.ResultABCIQuery, error) {
+	r, e := s.Source.ABCIQueryWithOptions(ctx, p, key, opt)
+	if e == nil {
+		r.Response.Value = []byte("changed")
+	}
+	return r, e
+}
+func TestOnlyCheckedStore(t *testing.T) {
+	o, n := sourceFixture(t)
+	s := checkedStore{n, n.tip.SignedHeader}
+	r := o.cfg.Routes[0]
+	if _, e := checkPath(t.Context(), s, r.A, r.B, 2); e != nil {
+		t.Fatal(e)
+	}
+	if _, e := checkPath(t.Context(), s, r.A, r.B, 3); e == nil {
+		t.Fatal("wrong proof height")
+	}
+	if b, e := read(t.Context(), s, host.PacketReceiptKey("transfer", r.A.Channel, 42), 2); e != nil || len(b) != 0 {
+		t.Fatal("absence proof", e)
+	}
+	s.source = tamperStore{n}
+	if _, e := read(t.Context(), s, host.ChannelKey("transfer", r.A.Channel), 2); e == nil {
+		t.Fatal("tampered state")
+	}
+}
+func TestOnlyResume(t *testing.T) {
+	o, n := sourceFixture(t)
+	o.observer.Observe(o.cfg.Chain, 2, "rpc", n.tip.Time, []byte(`{"height":"2"}`))
+	if err := o.save(n.tip.SignedHeader); err != nil {
+		t.Fatal(err)
+	}
+	o.observer, _ = ibc.New(o.cfg.Chain, o.cfg.Routes)
+	if err := o.restore(); err != nil {
+		t.Fatal(err)
+	}
+	if o.last.header.Height != 3 || o.observer.Snapshot().Blocks[0].Height != 2 || o.ready() {
+		t.Fatal("bad resume state")
+	}
+	o.cfg.IBCOnly.Hash = strings.Repeat("AB", 32)
+	if err := o.restore(); err == nil {
+		t.Fatal("reused wrong checkpoint")
+	}
+	if err := os.WriteFile(o.cfg.IBCOnly.File, []byte("{"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := o.restore(); err == nil {
+		t.Fatal("ignored corrupt state")
+	}
+}
+func TestOnlyResults(t *testing.T) {
+	_, n := sourceFixture(t)
+	r := &core.ResultBlockResults{Height: 2, TxsResults: []*abci.ExecTxResult{{Code: 0}}}
+	h := n.tip.SignedHeader
+	h.LastResultsHash = cm.NewResults(r.TxsResults).Hash()
+	if e := checkResults(r, h); e != nil {
+		t.Fatal(e)
+	}
+	r.TxsResults[0].Code = 1
+	if checkResults(r, h) == nil {
+		t.Fatal("changed tx code")
+	}
+}
+
+func TestOnlyWaitForPublication(t *testing.T) {
+	o, n := sourceFixture(t)
+	now := time.Now()
+	prev := &checkedBlock{header: n.tip.SignedHeader, validators: n.vals}
+	h := prev.header.Height + 1
+	if _, err := o.checked(t.Context(), n, &h, prev, now); err != errAwaitCommit {
+		t.Fatalf("same fresh head must not fail over: %v", err)
+	}
+	if _, err := o.checked(t.Context(), n, &h, prev, now.Add(time.Minute)); err == nil || err == errAwaitCommit {
+		t.Fatal("stalled provider should fail over")
+	}
+	_, other := sourceFixture(t)
+	if _, err := o.checked(t.Context(), other, &h, prev, now); err == nil || err == errAwaitCommit {
+		t.Fatal("conflicting head must not look like a delay")
+	}
+}
