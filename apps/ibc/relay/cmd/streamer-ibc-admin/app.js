@@ -504,7 +504,7 @@ function render() {
             healthy(n),
             fmt(n.Height),
             fmt(n.Proof || null),
-            n.Proof === 0 || n.Mode === "ibc-only" ? n.Gaps : "—",
+            n.Proof === 0 || ["ibc-only", "embedded"].includes(n.Mode) ? n.Gaps : "—",
             n.Signer ? "Configured" : "Off",
           ]),
         ),
@@ -604,6 +604,11 @@ function action(key) {
         row("Height", fmt(n.Height)) +
         (n.Proof ? row("Proof height", fmt(n.Proof)) : "") +
         (n.Problem ? `<p class="warn">${esc(n.Problem)}</p>` : "") +
+        (n.Mode === "embedded"
+          ? row("Proof source", "Local IBC store") +
+            row("Submission", "Reader mempool") +
+            row("RPC fallback", "Disabled")
+          : "") +
         (["ibc-only", "proof-only"].includes(n.Mode)
           ? row("P2P blocks", fmt(n.P2P)) +
             row("RPC fallback blocks", fmt(n.Fallback)) +
