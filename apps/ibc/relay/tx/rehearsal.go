@@ -100,3 +100,47 @@ func SubmitRehearsal(ctx context.Context, rpc RPC, cfg Config, msgs []sdk.Msg, r
 	}
 	return submitPacked(ctx, rpc, cfg, n, packed, nil, record)
 }
+
+// SubmitMaintenance authorizes relay and refresh messages only on test networks.
+func SubmitMaintenance(ctx context.Context, rpc RPC, cfg Config, msgs []sdk.Msg, record func(Result) error) (Result, error) {
+	var no Result
+	n, ok := map[string]network{ibc.Pledge2Chain: {"terra", "uluna", false}, "provider": {"cosmos", "uatom", false}, "osmo-test-5": {"osmo", "uosmo", false}}[cfg.ChainID]
+	if !ok || len(msgs) == 0 || len(msgs) > 6 || record == nil {
+		return no, errors.New("invalid maintenance request")
+	}
+	if err := cfg.validateNetwork(n); err != nil {
+		return no, err
+	}
+	var packed []*codec.Any
+	if _, refresh := msgs[len(msgs)-1].(*cl.MsgUpdateClient); refresh {
+		for _, m := range msgs {
+			v, ok := m.(*cl.MsgUpdateClient)
+			if !ok || v == nil || v.Signer != cfg.Address || v.ClientMessage == nil || v.ClientMessage.TypeUrl != "/ibc.lightclients.tendermint.v1.Header" {
+				return no, errors.New("invalid client refresh")
+			}
+			a, e := codec.NewAnyWithValue(v)
+			if e != nil {
+				return no, e
+			}
+			packed = append(packed, a)
+		}
+	} else {
+		var err error
+		packed, err = pack(msgs, cfg.Address)
+		if err != nil {
+			return no, err
+		}
+	}
+	return submitPacked(ctx, rpc, cfg, n, packed, nil, record)
+}
+
+// Retain the conservative allowance for small or first-account operations.
+// For large validator sets a full 2x margin can reject a 1M gas update
+// even when 50% plus 100k fits. The caller still enforces both ceilings,
+// and repeats simulation with the exact fee before signing.
+func testGasLimit(used, limit uint64) uint64 {
+	if full := used*2 + 100_000; full <= limit {
+		return full
+	}
+	return used + (used+1)/2 + 100_000
+}

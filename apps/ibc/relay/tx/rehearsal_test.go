@@ -35,3 +35,11 @@ func TestRehearsalRejectsProductionAndOutOfScope(t *testing.T) {
 	cfg.Signer = "/test"
 	refuse(msgs)
 }
+
+func TestTestnetGasMargin(t *testing.T) {
+	for _, v := range []struct{ used, want uint64 }{{90184, 280368}, {950000, 2000000}, {1043686, 1665529}, {1266667, 2000001}} {
+		if got := testGasLimit(v.used, 2_000_000); got != v.want {
+			t.Fatalf("used %d got %d want %d", v.used, got, v.want)
+		}
+	}
+}

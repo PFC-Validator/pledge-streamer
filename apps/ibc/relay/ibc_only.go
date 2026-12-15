@@ -54,12 +54,13 @@ func (c Config) onlyObserver() (*ibc.Observer, error) {
 	return ibc.New(c.Chain, c.Routes)
 }
 
-func (c Config) validateOnly(live bool) error {
+func (c Config) validateOnly(live bool) error { return c.validateReader(live, false) }
+func (c Config) validateReader(live, paired bool) error {
 	o := c.IBCOnly
 	if c.Mesh != (Mesh{}) && c.Mesh.Listen == "" {
 		return errors.New("mesh listener required")
 	}
-	if live || c.Tx != nil || c.Standby || c.Profile != "" || c.Journal != "" || c.MaxAttempts != 0 || c.Chain == ibc.Pledge2Chain || len(c.Peers) != 0 || c.Feed != "" || !validEndpoint(c.RPC, true) {
+	if live || c.Tx != nil || c.Standby || c.Profile != "" || c.Journal != "" || c.MaxAttempts != 0 || (!paired && c.Chain == ibc.Pledge2Chain) || len(c.Peers) != 0 || c.Feed != "" || !validEndpoint(c.RPC, true) {
 		return errors.New("IBC-only requires a dedicated loopback reader, no signing or broadcasting")
 	}
 	if _, err := c.onlyObserver(); err != nil {
@@ -123,6 +124,7 @@ type onlyReader struct {
 	cfg      Config
 	sources  []Source
 	observer *ibc.Observer
+	onCommit func(ibc.Snapshot)
 	// Only the sync loop mutates the trust chain. Published headers are immutable.
 	last    *checkedBlock
 	mu      sync.RWMutex
@@ -423,6 +425,14 @@ func (o *onlyReader) step(ctx context.Context, index int, block blockHint) error
 		delete(o.history, status.Height-ibc.MaxBlocks)
 	}
 	o.mu.Unlock()
+	if o.onCommit != nil {
+		if status.ProofOnly {
+			// Wake the commitment check even when the provider prunes block results.
+			o.onCommit(ibc.Snapshot{Chain: o.cfg.Chain})
+		} else {
+			o.onCommit(o.observer.Snapshot())
+		}
+	}
 	if status.ProofHeight == h || ok+bad > 0 || status.P2P == 1 && matched {
 		slog.Info("verified IBC-only block", "chain", status.Chain, "height", status.Height, "store_height", status.ProofHeight, "p2p_blocks", status.P2P, "packets", ok, "unproven", bad)
 	}
@@ -515,6 +525,9 @@ func (o *onlyReader) loop(ctx context.Context, blocks <-chan blockHint) error {
 		case <-ctx.Done():
 			return nil
 		case hint = <-blocks:
+			if o.onCommit != nil && o.cfg.IBCOnly.ProofOnly && o.last != nil && time.Since(o.last.header.Time) < 6*time.Second {
+				continue
+			}
 		case <-timer.C:
 			hint = pending
 			pending = blockHint{}
@@ -559,20 +572,49 @@ func (o *onlyReader) loop(ctx context.Context, blocks <-chan blockHint) error {
 				delay = 200 * time.Millisecond
 			}
 		}
+		if !success && !waiting && o.onCommit != nil {
+			select {
+			case <-ctx.Done():
+				return nil
+			case <-time.After(10 * time.Second):
+			}
+		}
 		timer.Reset(delay)
 	}
 }
-func runOnly(ctx context.Context, c Config) error {
+func runOnly(ctx context.Context, c Config) error { return runObserver(ctx, c, nil, nil) }
+
+// RunTestObserver exposes verified block notifications in-process. No signing
+// authority is passed to the reader. The callback must never block ingestion.
+func RunTestObserver(ctx context.Context, c Config, notify func(ibc.Snapshot), transport http.RoundTripper) error {
+	if c.IBCOnly == nil || notify == nil {
+		return errors.New("missing IBC-only configuration or callback")
+	}
+	switch c.Chain {
+	case ibc.Pledge2Chain:
+		if c.IBCOnly.Height != ibc.Pledge2Height || c.IBCOnly.Hash != ibc.Pledge2Hash {
+			return errors.New("wrong Pledge-2 pin")
+		}
+	case "provider", "osmo-test-5":
+	default:
+		return errors.New("unsupported testnet")
+	}
+	if err := c.validateReader(false, true); err != nil {
+		return err
+	}
+	return runObserver(ctx, c, notify, transport)
+}
+func runObserver(ctx context.Context, c Config, notify func(ibc.Snapshot), transport http.RoundTripper) error {
 	obs, e := c.onlyObserver()
 	if e != nil {
 		return e
 	}
-	o := &onlyReader{cfg: c, observer: obs, history: map[int64]*checkedBlock{}, status: onlyStatus{Chain: c.Chain}}
+	o := &onlyReader{onCommit: notify, cfg: c, observer: obs, history: map[int64]*checkedBlock{}, status: onlyStatus{Chain: c.Chain}}
 	if e = o.restore(); e != nil {
 		return e
 	}
 	for _, addr := range c.IBCOnly.Providers {
-		hc := &http.Client{Timeout: 8 * time.Second, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
+		hc := &http.Client{Transport: transport, Timeout: 8 * time.Second, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
 		n, e := cmhttp.NewWithClient(addr, "/websocket", hc)
 		if e != nil {
 			return e
