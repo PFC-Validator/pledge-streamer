@@ -32,6 +32,10 @@ testnetd -check-embedded -chain provider
 testnetd -check-embedded -chain osmo-test-5
 ```
 
+A new snapshot can lack validator sets at the existing IBC client’s trusted height plus one. Before switching, compare each tracking client’s height with the retained validator history. A recent packet or routine refresh may already have advanced it. If necessary mount the new checkpoints on the **existing** worker and run that single worker with its light profiles and `-prime-clients`. The flag allows one early update attempt per directed path per process when the client is below a newer mounted checkpoint. It verifies the pinned header on the old source and uses the standard client update, signature and fee checks. It never primes from embedded sources or the compiled defaults. Normal scheduled maintenance continues. Without `-broadcast` the worker reports heights without submitting.
+
+Check `ClientHeight` against `CutoverHeight` for each path in `127.0.0.1:8874/status`. Wait for a fresh scan reporting a client at or above each required height. Investigate pending receipts or errors before restarting. Remove `-prime-clients` after preparation.
+
 After each check passes, replace just that chain’s worker profile. Provider and Osmosis can retain their previous light profiles until each is switched. The complete configuration is
 
 ```json

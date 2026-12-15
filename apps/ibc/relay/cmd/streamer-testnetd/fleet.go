@@ -16,6 +16,7 @@ import (
 	"time"
 
 	"github.com/PFC-Validator/pledge-streamer/apps/ibc"
+	"github.com/PFC-Validator/pledge-streamer/apps/ibc/native"
 	relay "github.com/PFC-Validator/pledge-streamer/apps/ibc/relay"
 	"github.com/PFC-Validator/pledge-streamer/apps/ibc/relay/light"
 	"github.com/PFC-Validator/pledge-streamer/apps/ibc/relay/tx"
@@ -40,6 +41,7 @@ type backend interface {
 type node struct {
 	backend
 	remote   *rpc.HTTP
+	cutover  native.Profile
 	embedded *relay.Embedded
 	config   tx.Config
 	dir      string
@@ -77,14 +79,16 @@ func (n *node) fresh() bool {
 }
 
 type fleet struct {
-	nodes map[string]*node
-	wake  chan ibc.Event
-	live  bool
-	mu    sync.Mutex
-	state map[string]health
+	nodes  map[string]*node
+	wake   chan ibc.Event
+	live   bool
+	mu     sync.Mutex
+	state  map[string]health
+	primed map[path]bool
 }
 type health struct {
 	Chain, Client, Peer, Channel, Address, Error, LastTx string
+	ClientHeight, CutoverHeight                          uint64
 	Checked, Expires, Refresh                            time.Time
 	Pending                                              int
 }
@@ -213,6 +217,50 @@ func (n *node) state(ctx context.Context, key []byte, url string, v interface{ U
 	return v.Unmarshal(a.Value)
 }
 
+// A fresh state sync may have no validator history at the counterparty's
+// currently trusted height. Use the old source while it still has that history.
+// A compiled default alone never authorizes an early update.
+func (n *node) prepareCutover(pin native.Profile) error {
+	base, err := native.ForChain(n.config.ChainID)
+	if err != nil || n.embedded != nil || n.remote == nil || pin.Chain != base.Chain || pin.Chain == p || pin.Height < base.Height {
+		return errors.New("expected matching light source for cutover")
+	}
+	if pin.Height > base.Height {
+		n.cutover = pin
+	}
+	return nil
+}
+
+// The fleet loop serializes all refresh and submission decisions. Limit the
+// early exception to one submission attempt per directed path per process.
+// Ordinary scheduled updates remain eligible even after an early failure.
+func (d *fleet) reservePrime(r path) error {
+	if d.primed == nil {
+		d.primed = map[path]bool{}
+	}
+	if d.primed[r] {
+		return errors.New("early refresh already attempted, check client and receipt")
+	}
+	d.primed[r] = true
+	return nil
+}
+
+func (n *node) verifyCutover(ctx context.Context, tip int64) error {
+	pin := n.cutover
+	if pin.Height < 1 || tip < pin.Height {
+		return errors.New("waiting for reader checkpoint")
+	}
+	height := pin.Height
+	anchor, err := n.Commit(ctx, &height)
+	if err != nil {
+		return err
+	}
+	if anchor == nil || anchor.Header == nil || anchor.Commit == nil || anchor.Height != pin.Height || anchor.SignedHeader.ValidateBasic(pin.Chain) != nil || anchor.Header.Hash().String() != pin.Hash || anchor.Commit.BlockID.Hash.String() != pin.Hash {
+		return errors.New("cutover checkpoint mismatch")
+	}
+	return nil
+}
+
 func (d *fleet) refresh(ctx context.Context, r path, s *health) error {
 	n, peer := d.nodes[r.a.chain], d.nodes[r.b.chain]
 	var cs tm.ClientState
@@ -223,6 +271,8 @@ func (d *fleet) refresh(ctx context.Context, r path, s *health) error {
 	if cs.ChainId != r.b.chain || !cs.FrozenHeight.IsZero() || cs.Validate() != nil {
 		return errors.New("wrong or frozen client")
 	}
+	s.ClientHeight = cs.LatestHeight.RevisionHeight
+	s.CutoverHeight = uint64(peer.cutover.Height)
 	if e := n.state(ctx, host.FullConsensusStateKey(r.a.client, cs.LatestHeight), "ConsensusState", &cons); e != nil {
 		return e
 	}
@@ -231,6 +281,7 @@ func (d *fleet) refresh(ctx context.Context, r path, s *health) error {
 	if !time.Now().Before(s.Expires) {
 		return errors.New("expired client")
 	}
+	early := false
 	var last journal
 	b, e := os.ReadFile(n.file("last-" + r.a.client))
 	if e == nil {
@@ -239,7 +290,10 @@ func (d *fleet) refresh(ctx context.Context, r path, s *health) error {
 		}
 		s.LastTx = last.Tx.Hash
 		if time.Now().Before(s.Refresh) {
-			return nil
+			if s.ClientHeight >= s.CutoverHeight {
+				return nil
+			}
+			early = true
 		}
 	} else if !os.IsNotExist(e) {
 		return e
@@ -254,6 +308,11 @@ func (d *fleet) refresh(ctx context.Context, r path, s *health) error {
 	if top.Height <= int64(cs.LatestHeight.RevisionHeight) || time.Since(top.Time) > time.Minute {
 		return errors.New("waiting for newer header")
 	}
+	if early {
+		if err := peer.verifyCutover(ctx, top.Height); err != nil {
+			return err
+		}
+	}
 	msgs, root, e := light.Update(ctx, peer, n, r.b.chain, r.a.chain, r.a.client, cl.NewHeight(cl.ParseChainID(r.b.chain), uint64(top.Height)), n.config.Address)
 	if e != nil {
 		return e
@@ -263,6 +322,11 @@ func (d *fleet) refresh(ctx context.Context, r path, s *health) error {
 	}
 	if len(msgs) == 0 {
 		return nil
+	}
+	if early {
+		if err := d.reservePrime(r); err != nil {
+			return err
+		}
 	}
 	return n.send(ctx, r.a.client, msgs)
 }

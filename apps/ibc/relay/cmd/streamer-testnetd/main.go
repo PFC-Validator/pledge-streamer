@@ -230,6 +230,7 @@ func main() {
 	id := flag.String("signer", "", "serve the specified testnet fee account")
 	cfg := flag.String("config", "", "testnet observer profiles")
 	live := flag.Bool("broadcast", false, "enable testnet signing via dedicated sockets")
+	prime := flag.Bool("prime-clients", false, "allow one early refresh per light-path client below a mounted reader checkpoint")
 	ready := flag.Bool("ready", false, "check local reader readiness")
 	verify := flag.Bool("check-embedded", false, "verify an embedded reader without a signer")
 	chain := flag.String("chain", p, "embedded chain ID for -check-embedded")
@@ -321,6 +322,15 @@ func main() {
 			log.Fatal(e)
 		}
 		nd := &node{backend: client, remote: client, config: t, dir: filepath.Dir(c.IBCOnly.File)}
+		if *prime {
+			pin, err := native.Pinned(c.Chain)
+			if err != nil {
+				log.Fatal(err)
+			}
+			if err = nd.prepareCutover(pin); err != nil {
+				log.Fatal(err)
+			}
+		}
 		d.nodes[c.Chain] = nd
 		g.Go(func() error {
 			return relay.RunTestObserver(run, c, func(s ibc.Snapshot) { nd.notify(s, d.wake) }, hc.Transport)
