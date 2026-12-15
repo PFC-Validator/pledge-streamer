@@ -18,9 +18,25 @@ func fixture(h int64) Checkpoint {
 	for _, name := range groups {
 		a := "terra1" + name
 		s.Registry["ASSET_STAKING__"+name] = a
-		s.Groups[name] = &Group{Contract: a, Pools: map[string]*Pool{"cw20:lp": {Total: "101", Shares: "10", Stake: map[string]string{Compounder: "6", "direct": "4"}, Denom: "amp", Supply: "3", Owners: map[string]string{"direct": "1", "other": "2"}}}}
+		s.Groups[name] = &Group{Contract: a, Pools: map[string]*Pool{"cw20:lp": {Total: "101", Shares: "10", Stake: map[string]string{Compounder: "6", "direct": "4"}, Denom: "amp-" + name, Supply: "3", Owners: map[string]string{"direct": "1", "other": "2"}}}}
 	}
 	return s
+}
+func TestRegistryIsolation(t *testing.T) {
+	s := fixture(1)
+	if err := s.Validate(); err != nil {
+		t.Fatal(err)
+	}
+	s.Groups["stable"].Contract = s.Groups["single"].Contract
+	s.Registry["ASSET_STAKING__stable"] = s.Groups["single"].Contract
+	if s.Validate() == nil {
+		t.Fatal("duplicated staking contract")
+	}
+	s = fixture(1)
+	s.Groups["bluechip"].Pools["cw20:lp"].Denom = "amp-stable"
+	if s.Validate() == nil {
+		t.Fatal("duplicated amp supply")
+	}
 }
 func TestReconcile(t *testing.T) {
 	p := fixture(1).Groups["stable"].Pools["cw20:lp"]
@@ -105,6 +121,19 @@ func TestClaimAndRewards(t *testing.T) {
 		t.Fatal(f, e)
 	}
 }
+func TestRepeatedFlowFields(t *testing.T) {
+	f, err := parse([]byte(`[{"key":"action","value":"asset/update_rewards"},{"key":"amount","value":"1"},{"key":"amount","value":"2"}]`))
+	if err != nil || f.Kind != "asset/update_rewards" {
+		t.Fatal(f, err)
+	}
+	f, err = parse([]byte(`[{"key":"action","value":"asset/claim_rewards"},{"key":"user","value":"a"},{"key":"assets","value":"cw20:first"},{"key":"assets","value":"cw20:second"},{"key":"reward_amount","value":"1"}]`))
+	if err != nil || f.Wallet != "a" || f.Asset != "" {
+		t.Fatal(f, err)
+	}
+	if _, err = parse([]byte(`[{"key":"action","value":"asset/stake"},{"key":"amount","value":"1"},{"key":"amount","value":"2"},{"key":"user","value":"a"},{"key":"asset","value":"cw20:lp"},{"key":"share","value":"2"}]`)); err == nil {
+		t.Fatal("ambiguous stake accepted")
+	}
+}
 func TestProjection(t *testing.T) {
 	dsn := os.Getenv("TLA_EMPTY_TEST_DATABASE")
 	if dsn == "" {
@@ -152,6 +181,15 @@ func TestProjection(t *testing.T) {
 	for i := range 2 {
 		exec("INSERT INTO contract_events VALUES(1,2,'2024-10-01',$1,2,'terra1stable',$2,'wasm')", i, attrs)
 	}
+	exec("UPDATE contract_events SET attributes=$1 WHERE tx_index=0", json.RawMessage(strings.Replace(string(attrs), "cw20:lp", "cw20:unknown", 1)))
+	if ok, e := Advance(ctx, conn, 1); ok || e == nil || !strings.Contains(e.Error(), "absent from staking registry") {
+		t.Fatal(ok, e)
+	}
+	var through int64
+	if e := conn.QueryRow(ctx, "SELECT through_height FROM tla_shadow.ranges").Scan(&through); e != nil || through != 1 {
+		t.Fatal(through, e)
+	}
+	exec("UPDATE contract_events SET attributes=$1 WHERE tx_index=0", attrs)
 	if ok, e := Advance(ctx, conn, 1); !ok || e != nil {
 		t.Fatal(ok, e)
 	}

@@ -86,18 +86,25 @@ func parse(attrs []byte) (flow, error) {
 		return flow{}, err
 	}
 	fields := make(map[string]string)
+	repeated := map[string]bool{}
 	for _, kv := range pairs {
 		switch kv.Key {
 		case "action", "user", "asset", "assets", "amount", "share", "reward_amount":
 			if _, ok := fields[kv.Key]; ok {
-				return flow{}, errors.New("ambiguous flow attribute")
+				repeated[kv.Key] = true
 			}
 			fields[kv.Key] = kv.Value
 		}
 	}
+	if repeated["action"] {
+		return flow{}, errors.New("ambiguous action")
+	}
 	f := flow{Kind: fields["action"]}
 	switch f.Kind {
 	case "asset/stake", "asset/unstake":
+		if repeated["user"] || repeated["asset"] || repeated["amount"] || repeated["share"] {
+			return flow{}, errors.New("ambiguous stake attribute")
+		}
 		f.Wallet = fields["user"]
 		f.Asset = fields["asset"]
 		f.LP = fields["amount"]
@@ -113,6 +120,9 @@ func parse(attrs []byte) (flow, error) {
 		}
 	case "asset/claim_rewards":
 		f.Wallet = fields["user"]
+		if repeated["user"] || repeated["reward_amount"] {
+			return flow{}, errors.New("ambiguous claim attribute")
+		}
 		f.Claim = fields["reward_amount"]
 		if f.Wallet == "" {
 			return flow{}, errors.New("missing claim identity")
@@ -120,7 +130,7 @@ func parse(attrs []byte) (flow, error) {
 		if _, e := number(f.Claim); e != nil {
 			return flow{}, e
 		}
-		if a := fields["assets"]; !strings.Contains(a, ",") && (strings.HasPrefix(a, "cw20:") || strings.HasPrefix(a, "native:")) {
+		if a := fields["assets"]; !repeated["assets"] && !strings.Contains(a, ",") && (strings.HasPrefix(a, "cw20:") || strings.HasPrefix(a, "native:")) {
 			f.Asset = a
 		}
 	case "asset/update_rewards", "asset/update_rewards_callback", "asset/set_reward_distribution", "asset/update_reward_distribution":
@@ -159,6 +169,7 @@ func Advance(ctx context.Context, conn *pgx.Conn, id int64) (bool, error) {
 		type label struct{ Contract, Lane, Asset, Denom string }
 		var old, newer []label
 		registry := map[string]string{}
+		listed := map[[2]string]bool{}
 		for rows.Next() {
 			var h int64
 			var l label
@@ -169,6 +180,7 @@ func Advance(ctx context.Context, conn *pgx.Conn, id int64) (bool, error) {
 			if h == lo {
 				old = append(old, l)
 				registry[l.Contract] = l.Lane
+				listed[[2]string{l.Contract, l.Asset}] = true
 			} else {
 				newer = append(newer, l)
 			}
@@ -225,6 +237,10 @@ func Advance(ctx context.Context, conn *pgx.Conn, id int64) (bool, error) {
 			}
 			if f.Kind == "" {
 				continue
+			}
+			if f.Asset != "" && !listed[[2]string{a, f.Asset}] {
+				rows.Close()
+				return mark(fmt.Sprintf("%d/%d/%d: asset absent from staking registry", h, i, j))
 			}
 			b.Queue(`INSERT INTO tla_shadow.flows VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,NULLIF($11,''),NULLIF($12,''),
  NULLIF($13,'')::numeric,NULLIF($14,'')::numeric,NULLIF($15,'')::numeric,$16) ON CONFLICT DO NOTHING`,

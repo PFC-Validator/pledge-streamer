@@ -112,14 +112,33 @@ func (s Checkpoint) Validate() error {
 	if s.Height < 1 || len(s.Hash) != 64 || s.Time.IsZero() || len(s.Groups) != 4 {
 		return errors.New("incomplete Phoenix checkpoint")
 	}
+	// An LP asset may legitimately appear in multiple groups, but each
+	// staking contract and each amp supply must have exactly one owner.
+	contracts := map[string]bool{}
+	denoms := map[string]bool{}
 	for _, name := range groups {
 		g := s.Groups[name]
 		if g == nil || g.Contract == "" || s.Registry["ASSET_STAKING__"+name] != g.Contract || len(g.Pools) == 0 {
 			return fmt.Errorf("incomplete %s registry", name)
 		}
+		if contracts[g.Contract] {
+			return errors.New("duplicate staking contract")
+		}
+		contracts[g.Contract] = true
 		for id, p := range g.Pools {
 			if p == nil {
 				return errors.New("missing pool")
+			}
+			if id == "" {
+				return errors.New("missing asset identity")
+			}
+			if p.Denom != "" {
+				if denoms[p.Denom] {
+					return errors.New("duplicate amp denom")
+				}
+				denoms[p.Denom] = true
+			} else if len(p.Owners) != 0 || p.Supply != "" {
+				return errors.New("amp balances without denom")
 			}
 			if _, e := Reconcile(p); e != nil {
 				return fmt.Errorf("%s %s: %w", name, id, e)
