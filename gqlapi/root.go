@@ -16,6 +16,7 @@ const querySDL = `
 type Query {
 ` + archiveFields + reportFields + governanceFields + historyFields + `
  tlaLiquidity: TLALiquidity
+ tlaLiquidityShadow(height: Int): String
  block(height: Int): Block
  blocks(limit: Int, before: Int): [Block!]!
  transaction(hash: String!): Transaction
@@ -55,7 +56,12 @@ func Historical(db *pgxpool.Pool, id int64) (*graphql.Schema, error) {
 
 // HistoricalWithSnapshots enables an optional local Phoenix snapshot file.
 func HistoricalWithSnapshots(db *pgxpool.Pool, id int64, path string) (*graphql.Schema, error) {
-	root := &Root{db: db, id: id, tla: &tla.Cache{Path: path}}
+	return HistoricalWithShadow(db, id, path, false)
+}
+
+// HistoricalWithShadow opts a verified Phoenix lane into parallel read-only reports.
+func HistoricalWithShadow(db *pgxpool.Pool, id int64, path string, enabled bool) (*graphql.Schema, error) {
+	root := &Root{db: db, id: id, tla: &tla.Cache{Path: path}, shadow: enabled}
 	return graphql.ParseSchema("schema { query: Query }\n"+querySDL+objectSDL, &schemaRoot{root}, limits()...)
 }
 
@@ -145,6 +151,7 @@ func (s *stream[T]) active() bool { s.mu.Lock(); defer s.mu.Unlock(); return len
 func (r *QueryResolver) TlaLiquidity() *tla.View { return r.tla.Load() }
 
 type Root struct {
+	shadow   bool
 	tla      *tla.Cache
 	db       *pgxpool.Pool
 	id       int64

@@ -169,6 +169,11 @@ func TestProjection(t *testing.T) {
 	}
 	for _, h := range []int64{1, 3} {
 		s := fixture(h)
+		s.Gauge = json.RawMessage(`[{"period":1}]`)
+		if h == 3 {
+			s.Gauge = json.RawMessage(`[{"period":2}]`)
+			s.Groups["stable"].Distribution = json.RawMessage(`[{"asset":{"cw20":"lp"},"distribution":"1"}]`)
+		}
 		s.Groups["single"].Pools[xAstro] = &Pool{Total: "1", Shares: "1", Stake: map[string]string{"holder": "1"}, Reserves: json.RawMessage("null"), SingleAsset: &SingleAsset{Kind: "ibc_voucher", Supply: "8", Custody: "2", State: json.RawMessage(xTrace)}}
 		exec("INSERT INTO blocks VALUES(1,$1,'2024-10-01',decode($2,'hex'),$3,true)", h, s.Hash, s.Time)
 		for range 2 {
@@ -208,5 +213,49 @@ func TestProjection(t *testing.T) {
 	var count int
 	if e = conn.QueryRow(ctx, "SELECT count(*) FROM tla_shadow.flows WHERE lp=500").Scan(&count); e != nil || count != 1 {
 		t.Fatal(count, e)
+	}
+
+	// A fresh connection would lose the temporary archive fixtures. Publish
+	// reads only durable tables, so verify cursor recovery after reconnecting.
+	next, err := pgx.Connect(ctx, dsn)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer next.Close(context.Background())
+	if h, err := Publish(ctx, next, 1); err != nil || h != 3 {
+		t.Fatal(h, err)
+	}
+	if h, err := Publish(ctx, next, 1); err != nil || h != 0 {
+		t.Fatal(h, err)
+	}
+	if err := Rebuild(ctx, next, 1, 2); err == nil {
+		t.Fatal("missing height accepted")
+	}
+	if err := Rebuild(ctx, next, 1, 3); err != nil {
+		t.Fatal(err)
+	}
+	var flows int
+	if err := next.QueryRow(ctx, "select jsonb_array_length(report->'Flows') from tla_shadow.reports where height=3").Scan(&flows); err != nil || flows != 1 {
+		t.Fatal(flows, err)
+	}
+	if err := Baseline(ctx, conn, 1, fixture(4)); err == nil {
+		t.Fatal("unverified baseline")
+	}
+	for range 2 {
+		if err := Baseline(ctx, conn, 1, fixture(1)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := next.QueryRow(ctx, "select count(*) from tla_shadow.ranges").Scan(&count); err != nil || count != 1 {
+		t.Fatal(count, err)
+	}
+
+	var transition bool
+	if e = next.QueryRow(ctx, `SELECT report#>>'{Gauge,0,period}'='2'
+ AND report#>>'{PreviousGauge,0,period}'='1'
+ AND report#>>'{Groups,stable,DistributionChanged}'='true'
+ AND report#>>'{Groups,stable,EstimatedWeeklyLuna}' IS NULL
+ FROM tla_shadow.reports WHERE height=3`).Scan(&transition); e != nil || !transition {
+		t.Fatal("epoch transition", transition, e)
 	}
 }

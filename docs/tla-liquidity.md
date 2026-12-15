@@ -86,3 +86,36 @@ Import in ascending height order. A repeated identical file is harmless. Conflic
 Meridian currently seeds a bank-only profile. Its Phoenix capture listener hashes the sorted store list into the journal path and limits a block to 100,000 writes and 8 MiB before encoding. The archive source envelope allows 24 MiB. Adding the entire Wasm store would change profile identity and risk losing bank continuity. This collector leaves that path untouched. A future in-process listener needs a separate, metered contract-prefix journal and a measured high-water mark for backlog and disk before activation.
 
 For the PostgreSQL integration test, point `TLA_EMPTY_TEST_DATABASE` at a disposable empty PostgreSQL database and run `go test -race ./internal/tla/... ./cmd/tla-checkpoint ./cmd/tla-index`. The test installs the shadow schema only there and uses temporary archive tables.
+
+## Running the shadow projection
+
+The scheduled process reads a read-only mount of the existing collector directory. Use one worker per incarnation. The database must be the verified Phoenix archive. Install projection.sql as a schema owner before granting the runtime role access.
+
+```sh
+tla-index -incarnation 1 -dir /data/tla-shadow -reports -batches 24
+```
+
+The runner checks the last observation again before appending newer files. A repaired file takes precedence only for an incomplete original with matching height, hash and timestamp and zero remaining gaps. Do not move a corrected file into an already imported sequence. The worker fails on conflicting observations. The archive worker fills block gaps. On retry, the indexer resumes the first incomplete interval. Monitor through_height, gap and the last published report independently. A pending observation is not evidence of flow coverage.
+
+For sparse history, collect a reference at a retained height using the same collector. The following commands verify it against the canonical archive and rebuild a report atomically. Reference observations never advance event coverage. A missing canonical block must first be backfilled. A pruned application version requires a historical LCD or deterministic replay.
+
+```sh
+tla-index -incarnation 1 -baseline "$REFERENCE" -rebuild "$CLOSED_HEIGHT"
+```
+
+Set PLEDGE_TLA_SHADOW=1 only on the Phoenix archive API. The new query returns JSON in a nullable String. Omit height for the latest complete interval. A missing or disabled report returns null. The existing external feed is independent.
+
+```graphql
+query Parity($height: Int) {
+  tlaLiquidity { asOf digest }
+  tlaLiquidityShadow(height: $height)
+}
+```
+
+Version 1 keeps raw quantities as decimal strings. Read Groups by staking group, then Pools by the full CW20 or native asset key. Positions splits Direct and Amplified. Unattributed retains integer residuals. Flows covers (AfterHeight, Height] and preserves transaction and event identity. A null asset on a claim means wallet-level only. Claimed quantities stay in raw reward units.
+
+Movement uses the closest observation at or up to two hours before each 30 or 90 day target. StartTime and StartHeight identify the actual reference. StartPositions supports per-holder comparisons. DeltaUnits is net stake movement including any non-deposit adjustments. FlowULuna uses that change at the opening unit quote. RepricingULuna uses ending quantity times the unit price change. Only the event list establishes individual transactions. No available baseline means an explicit gap.
+
+LunaUSD uses the stable LUNA/USDC.inj reserve ratio assuming a one-dollar stablecoin. ULunaPerUnit values both sides of a two-asset LUNA pool at its reserve spot ratio. Concentrated and non-constant-product pools can deviate materially. Unpriced assets keep null valuations. Never use these estimates as execution quotes.
+
+Weekly estimates extrapolate observed zasset callbacks over the exact interval using the closing connector share and LST rates. The interval can be much shorter than a week and batched harvests can skew the result. No supported callback or conversion means no estimate. Applied distributions allocate the run rate by pool, then integer positions by holder. Gross simple APR annualizes that estimate against closing stake value. Missing positions and residuals receive no credit. Compare PreviousGauge and Gauge across periods. A changed applied distribution suppresses the interval's weekly estimate. For cutover, compare against the published documents across a real epoch boundary and validate price assumptions and callback cadence. This field has its own contract and does not automatically replace the published documents.

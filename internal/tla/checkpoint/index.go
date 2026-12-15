@@ -28,17 +28,7 @@ func Import(ctx context.Context, conn *pgx.Conn, id int64, s Checkpoint) error {
 		if _, e := tx.Exec(ctx, "SELECT pg_advisory_xact_lock(hashtextextended('tla-shadow',$1))", id); e != nil {
 			return e
 		}
-		var valid bool
-		e := tx.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM blocks b JOIN incarnations i ON i.id=b.incarnation_id
- WHERE b.incarnation_id=$1 AND b.height=$2 AND b.block_hash=decode($3,'hex') AND i.chain_id='phoenix-1'
- AND abs(extract(epoch FROM (b.block_time-$4::timestamptz)))<0.001)`, id, s.Height, s.Hash, s.Time).Scan(&valid)
-		if e != nil {
-			return e
-		}
-		if !valid {
-			return errors.New("checkpoint block unavailable or mismatched")
-		}
-		raw, e := json.Marshal(s)
+		raw, e := verified(ctx, tx, id, s)
 		if e != nil {
 			return e
 		}
@@ -265,4 +255,48 @@ func Advance(ctx context.Context, conn *pgx.Conn, id int64) (bool, error) {
 		err = errors.New(gap)
 	}
 	return progressed, err
+}
+
+func verified(ctx context.Context, tx pgx.Tx, id int64, s Checkpoint) ([]byte, error) {
+	var valid bool
+	e := tx.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM blocks b JOIN incarnations i ON i.id=b.incarnation_id
+ WHERE b.incarnation_id=$1 AND b.height=$2 AND b.block_hash=decode($3,'hex') AND i.chain_id='phoenix-1'
+ AND abs(extract(epoch FROM (b.block_time-$4::timestamptz)))<0.001)`, id, s.Height, s.Hash, s.Time).Scan(&valid)
+	if e != nil {
+		return nil, e
+	}
+	if !valid {
+		return nil, errors.New("checkpoint block unavailable or mismatched")
+	}
+	raw, e := json.Marshal(s)
+	if e != nil {
+		return nil, e
+	}
+	return raw, nil
+}
+
+// Baseline preserves independently verified reference state. It does not
+// create an event interval or move the forward import cursor.
+func Baseline(ctx context.Context, conn *pgx.Conn, id int64, s Checkpoint) error {
+	if e := s.Validate(); e != nil {
+		return e
+	}
+	return pgx.BeginFunc(ctx, conn, func(tx pgx.Tx) error {
+		raw, e := verified(ctx, tx, id, s)
+		if e != nil {
+			return e
+		}
+		_, e = tx.Exec(ctx, "INSERT INTO tla_shadow.baselines VALUES($1,$2,$3,$4) ON CONFLICT DO NOTHING", id, s.Height, s.Time, raw)
+		if e != nil {
+			return e
+		}
+		var same bool
+		if e = tx.QueryRow(ctx, "SELECT observation=$3::jsonb FROM tla_shadow.baselines WHERE incarnation=$1 AND height=$2", id, s.Height, raw).Scan(&same); e != nil {
+			return e
+		}
+		if !same {
+			return errors.New("conflicting baseline")
+		}
+		return nil
+	})
 }
