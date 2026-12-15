@@ -20,6 +20,7 @@ import (
 	"github.com/PFC-Validator/pledge-streamer/apps/ibc/relay/light"
 	"github.com/PFC-Validator/pledge-streamer/apps/ibc/relay/tx"
 	abci "github.com/cometbft/cometbft/abci/types"
+	cb "github.com/cometbft/cometbft/libs/bytes"
 	rpc "github.com/cometbft/cometbft/rpc/client/http"
 	core "github.com/cometbft/cometbft/rpc/core/types"
 	codec "github.com/cosmos/cosmos-sdk/codec/types"
@@ -30,12 +31,20 @@ import (
 	tm "github.com/cosmos/ibc-go/v8/modules/light-clients/07-tendermint"
 )
 
+type backend interface {
+	relay.Source
+	tx.RPC
+	ABCIQuery(context.Context, string, cb.HexBytes) (*core.ResultABCIQuery, error)
+}
+
 type node struct {
-	*rpc.HTTP
-	config tx.Config
-	dir    string
-	mu     sync.RWMutex
-	last   time.Time
+	backend
+	remote   *rpc.HTTP
+	embedded *relay.Embedded
+	config   tx.Config
+	dir      string
+	mu       sync.RWMutex
+	last     time.Time
 }
 
 func (n *node) notify(s ibc.Snapshot, wake chan<- ibc.Event) {
@@ -131,7 +140,12 @@ func (n *node) settle(ctx context.Context) error {
 	if e != nil {
 		return e
 	}
-	r, e := n.Tx(ctx, hash, false)
+	var r *core.ResultTx
+	if n.embedded != nil {
+		r, e = n.embedded.Receipt(ctx, hash, j.Tx.TimeoutHeight)
+	} else {
+		r, e = n.remote.Tx(ctx, hash, false)
+	}
 	if e != nil || r == nil {
 		tip, err := n.Commit(ctx, nil)
 		if err != nil {
@@ -268,6 +282,10 @@ func (i indexed) BlockResults(ctx context.Context, height *int64) (*core.ResultB
 }
 
 func (n *node) find(ctx context.Context, hint ibc.Event) (indexed, ibc.Event, error) {
+	if n.embedded != nil {
+		ev, err := n.embedded.Find(hint)
+		return indexed{node: n}, ev, err
+	}
 	key, value := "packet_src_channel", hint.Src.Channel
 	if hint.Kind == ibc.WriteAck {
 		key = "packet_dst_channel"
@@ -276,7 +294,7 @@ func (n *node) find(ctx context.Context, hint ibc.Event) (indexed, ibc.Event, er
 	query := fmt.Sprintf("%s.%s='%s'", hint.Kind, key, value)
 	size := 50
 	for page := 1; page <= 20; page++ {
-		result, e := n.TxSearch(ctx, query, false, &page, &size, "desc")
+		result, e := n.remote.TxSearch(ctx, query, false, &page, &size, "desc")
 		if e != nil {
 			return indexed{}, hint, e
 		}

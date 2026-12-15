@@ -230,7 +230,16 @@ func main() {
 	cfg := flag.String("config", "", "testnet observer profiles")
 	live := flag.Bool("broadcast", false, "enable testnet signing via dedicated sockets")
 	ready := flag.Bool("ready", false, "check local reader readiness")
+	verify := flag.Bool("check-embedded", false, "verify Pledge-2 without a signer")
 	flag.Parse()
+	if *verify {
+		ctx, cancel := context.WithTimeout(context.Background(), 50*time.Second)
+		defer cancel()
+		if err := relay.CheckEmbedded(ctx, "/run/native"); err != nil {
+			log.Fatal(err)
+		}
+		return
+	}
 	if *ready {
 		hc := http.Client{Timeout: time.Second}
 		for _, port := range []string{"8871", "8872", "8873"} {
@@ -259,7 +268,7 @@ func main() {
 	d := &fleet{nodes: map[string]*node{}, wake: make(chan ibc.Event, 128), live: *live}
 	for _, c := range configs {
 		n, ok := networks[c.Chain]
-		if !ok || d.nodes[c.Chain] != nil || c.IBCOnly == nil || len(c.IBCOnly.Providers) == 0 {
+		if !ok || d.nodes[c.Chain] != nil || !validProfile(c) {
 			log.Fatal("invalid testnet")
 		}
 		for _, r := range lanes(c.Chain) {
@@ -268,10 +277,6 @@ func main() {
 		hc := &http.Client{Timeout: 10 * time.Second, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
 		if c.Chain == o {
 			hc.Transport = &budget{transport: http.DefaultTransport}
-		}
-		client, e := rpc.NewWithClient(c.IBCOnly.Providers[0], "/websocket", hc)
-		if e != nil {
-			log.Fatal(e)
 		}
 		var w identity
 		if *live {
@@ -289,7 +294,23 @@ func main() {
 			w.Address, _ = bech32.ConvertAndEncode(n.prefix, make([]byte, 20))
 		}
 		t := tx.Config{ChainID: c.Chain, Address: w.Address, PublicKey: w.PublicKey, GasPrice: n.price + n.denom, MaxFee: fmt.Sprint(n.max) + n.denom, MaxGas: 2000000, Signer: "/bin/relay-sign", Broadcast: *live}
-		nd := &node{HTTP: client, config: t, dir: filepath.Dir(c.IBCOnly.File)}
+		if c.Chain == p {
+			host, err := relay.NewEmbedded(c.Routes, "/run/native")
+			if err != nil {
+				log.Fatal(err)
+			}
+			nd := &node{backend: host, embedded: host, config: t, dir: "/data"}
+			d.nodes[p] = nd
+			g.Go(func() error {
+				return host.Run(run, nd.file("native-events"), func(s ibc.Snapshot) { nd.notify(s, d.wake) })
+			})
+			continue
+		}
+		client, e := rpc.NewWithClient(c.IBCOnly.Providers[0], "/websocket", hc)
+		if e != nil {
+			log.Fatal(e)
+		}
+		nd := &node{backend: client, remote: client, config: t, dir: filepath.Dir(c.IBCOnly.File)}
 		d.nodes[c.Chain] = nd
 		g.Go(func() error {
 			return relay.RunTestObserver(run, c, func(s ibc.Snapshot) { nd.notify(s, d.wake) }, hc.Transport)
@@ -299,4 +320,11 @@ func main() {
 	if e := g.Wait(); e != nil {
 		log.Fatal(e)
 	}
+}
+
+func validProfile(c relay.Config) bool {
+	if c.Chain == p {
+		return c.Profile == "pledge-2-embedded" && c.IBCOnly == nil && c.RPC == "" && len(c.Peers) == 0 && len(c.Routes) == 0 && !c.Standby
+	}
+	return c.Profile == "" && c.IBCOnly != nil && len(c.IBCOnly.Providers) > 0
 }
