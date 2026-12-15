@@ -163,14 +163,23 @@ func TestProjection(t *testing.T) {
  CREATE TEMP TABLE blocks(incarnation_id bigint, height bigint,block_month date,block_hash bytea,block_time timestamptz,history_indexed bool);
  CREATE TEMP TABLE transactions(incarnation_id bigint,height bigint,block_month date,tx_index int,tx_hash bytea,result_code bigint);
  CREATE TEMP TABLE contract_events(incarnation_id bigint,height bigint,block_month date,tx_index int,event_index int,contract text,attributes jsonb,event_type text);`)
+	exec("ALTER TABLE tla_shadow.pools DROP COLUMN single_asset")
+	if err := Install(ctx, conn); err != nil {
+		t.Fatal(err)
+	}
 	for _, h := range []int64{1, 3} {
 		s := fixture(h)
+		s.Groups["single"].Pools[xAstro] = &Pool{Total: "1", Shares: "1", Stake: map[string]string{"holder": "1"}, Reserves: json.RawMessage("null"), SingleAsset: &SingleAsset{Kind: "ibc_voucher", Supply: "8", Custody: "2", State: json.RawMessage(xTrace)}}
 		exec("INSERT INTO blocks VALUES(1,$1,'2024-10-01',decode($2,'hex'),$3,true)", h, s.Hash, s.Time)
 		for range 2 {
 			if e = Import(ctx, conn, 1, s); e != nil {
 				t.Fatal(e)
 			}
 		}
+	}
+	var captured int
+	if err := conn.QueryRow(ctx, "SELECT count(*) FROM tla_shadow.pools WHERE reserves IS NULL AND single_asset->>'Kind'='ibc_voucher'").Scan(&captured); err != nil || captured != 2 {
+		t.Fatal("single asset projection", captured, err)
 	}
 	if _, e = Advance(ctx, conn, 1); e == nil || !strings.Contains(e.Error(), "incomplete") {
 		t.Fatal(e)

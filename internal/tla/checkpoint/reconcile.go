@@ -140,6 +140,14 @@ func (s Checkpoint) Validate() error {
 			} else if len(p.Owners) != 0 || p.Supply != "" {
 				return errors.New("amp balances without denom")
 			}
+			if p.SingleAsset != nil {
+				if p.Pair != "" || (len(p.Reserves) > 0 && string(p.Reserves) != "null") {
+					return errors.New("single asset cannot also be an LP pair")
+				}
+				if err := p.SingleAsset.validate(id); err != nil {
+					return fmt.Errorf("%s %s: %w", name, id, err)
+				}
+			}
 			if _, e := Reconcile(p); e != nil {
 				return fmt.Errorf("%s %s: %w", name, id, e)
 			}

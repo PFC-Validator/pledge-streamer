@@ -64,8 +64,13 @@ func Import(ctx context.Context, conn *pgx.Conn, id int64, s Checkpoint) error {
 				if e != nil {
 					return e
 				}
-				b.Queue(`INSERT INTO tla_shadow.pools VALUES ($1,$2,$3,$4,$5,$6::text::numeric,NULLIF($7,''),$8::text::numeric,$9::text::numeric,$10,$11)`,
-					id, s.Height, name, g.Contract, asset, p.Total, p.Denom, result.Compounder, result.Unattributed, p.Reserves, result.Positions)
+				reserves := p.Reserves
+				if p.SingleAsset != nil {
+					reserves = nil
+				}
+				b.Queue(`INSERT INTO tla_shadow.pools (incarnation,height,lane,contract,asset,total,amp_denom,compounder_lp,unattributed,reserves,positions,single_asset)
+ VALUES ($1,$2,$3,$4,$5,$6::text::numeric,NULLIF($7,''),$8::text::numeric,$9::text::numeric,$10,$11,$12)`,
+					id, s.Height, name, g.Contract, asset, p.Total, p.Denom, result.Compounder, result.Unattributed, reserves, result.Positions, p.SingleAsset)
 			}
 		}
 		if e = tx.SendBatch(ctx, b).Close(); e != nil {

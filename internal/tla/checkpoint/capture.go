@@ -50,6 +50,7 @@ type Pool struct {
 	Owners        map[string]string
 	Pair          string
 	Reserves      json.RawMessage
+	SingleAsset   *SingleAsset `json:",omitempty"`
 }
 type client struct {
 	ctx    context.Context
@@ -399,8 +400,12 @@ func Collect(ctx context.Context, lcd string, height int64, perSec int) (Checkpo
 				}
 			}
 			if p.Total != "0" {
-				if e = c.reserves(id, p); e != nil {
-					s.Gaps = append(s.Gaps, "reserves "+name+" "+id+": "+e.Error())
+				if e = c.observeAsset(s.Groups[name], id, p); e != nil {
+					label := "reserves"
+					if singleKind(id) != "" {
+						label = "single asset"
+					}
+					s.Gaps = append(s.Gaps, label+" "+name+" "+id+": "+e.Error())
 				}
 			}
 		}
