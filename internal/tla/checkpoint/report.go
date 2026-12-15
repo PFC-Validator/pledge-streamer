@@ -44,6 +44,7 @@ type laneReport struct {
 	Movement                 map[string]map[string]movement
 }
 type report struct {
+	Rewards              RewardComparison
 	Version              int
 	Height, AfterHeight  int64
 	Hash                 string
@@ -206,6 +207,16 @@ func publish(ctx context.Context, conn *pgx.Conn, id, target int64) (int64, erro
 		}
 		if out.LunaUSD == nil {
 			out.Gaps = append(out.Gaps, "stable anchor unavailable")
+		}
+		out.Rewards, err = compareRewards(ctx, tx, id, s, out.LunaUSD)
+		if err != nil {
+			return err
+		}
+		if out.Rewards.TheoreticalWeeklyLuna == nil {
+			out.Gaps = append(out.Gaps, "annual issuance unavailable")
+		}
+		if out.Rewards.ObservedWeeklyLuna == nil {
+			out.Gaps = append(out.Gaps, "native claim window unavailable")
 		}
 		sort.Strings(out.Gaps)
 		_, err = tx.Exec(ctx, "INSERT INTO tla_shadow.reports(incarnation,version,height,report) VALUES($1,$2,$3,$4) ON CONFLICT (incarnation,version,height) DO UPDATE SET report=excluded.report", id, tla.ReportVersion, h, out)
