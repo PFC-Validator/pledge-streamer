@@ -83,7 +83,7 @@ Import in ascending height order. A repeated identical file is harmless. Conflic
 
 ### Reader impact
 
-Meridian currently seeds a bank-only profile. Its Phoenix capture listener hashes the sorted store list into the journal path and limits a block to 100,000 writes and 8 MiB before encoding. The archive source envelope allows 24 MiB. Adding the entire Wasm store would change profile identity and risk losing bank continuity. This collector leaves that path untouched. A future in-process listener needs a separate, metered contract-prefix journal and a measured high-water mark for backlog and disk before activation.
+The Phoenix reader currently seeds a bank-only profile. Its capture listener hashes the sorted store list into the journal path and limits a block to 100,000 writes and 8 MiB before encoding. The archive source envelope allows 24 MiB. Adding the entire Wasm store would change profile identity and risk losing bank continuity. This collector leaves that path untouched. A future in-process listener needs a separate, metered contract-prefix journal and a measured high-water mark for backlog and disk before activation.
 
 For the PostgreSQL integration test, point `TLA_EMPTY_TEST_DATABASE` at a disposable empty PostgreSQL database and run `go test -race ./internal/tla/... ./cmd/tla-checkpoint ./cmd/tla-index`. The test installs the shadow schema only there and uses temporary archive tables.
 

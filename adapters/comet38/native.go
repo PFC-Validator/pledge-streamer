@@ -13,6 +13,7 @@ import (
 	"path/filepath"
 	"time"
 
+	"github.com/PFC-Validator/pledge-streamer/adapters/comet38/votes"
 	"github.com/PFC-Validator/pledge-streamer/apps/ibc"
 	"github.com/PFC-Validator/pledge-streamer/apps/ibc/native"
 	cjson "github.com/cometbft/cometbft/libs/json"
@@ -29,7 +30,7 @@ func ServePledge2(ctx context.Context, env *core.Environment, slug, dir string) 
 	if slug != ibc.Pledge2Slug {
 		return errors.New("expected Pledge-2 reader")
 	}
-	return serveNative(ctx, env, ibc.Pledge2Chain, dir)
+	return serveNative(ctx, env, ibc.Pledge2Chain, dir, false)
 }
 
 // ServeTestnet exposes an existing non-voting Provider or Osmosis testnet
@@ -38,10 +39,19 @@ func ServeTestnet(ctx context.Context, env *core.Environment, slug, dir string) 
 	if slug == ibc.Pledge2Chain {
 		return errors.New("use ServePledge2 with the fork slug")
 	}
-	return serveNative(ctx, env, slug, dir)
+	return serveNative(ctx, env, slug, dir, false)
 }
 
-func serveNative(ctx context.Context, env *core.Environment, chain, dir string) error {
+// ServeObservedTestnet enables local vote telemetry after the same retained
+// checkpoint validation as ServeTestnet. Requires an instrumented reader.
+func ServeObservedTestnet(ctx context.Context, env *core.Environment, slug, dir string) error {
+	if slug == ibc.Pledge2Chain {
+		return errors.New("use ServePledge2 with the fork slug")
+	}
+	return serveNative(ctx, env, slug, dir, true)
+}
+
+func serveNative(ctx context.Context, env *core.Environment, chain, dir string, observe bool) error {
 	if env == nil || env.StateStore == nil || env.BlockStore == nil || env.PubKey == nil || dir == "" {
 		return errors.New("expected initialized non-voting reader and TLS directory")
 	}
@@ -114,6 +124,13 @@ func serveNative(ctx context.Context, env *core.Environment, chain, dir string) 
 	tls, err := native.TLS(dir, true)
 	if err != nil {
 		return err
+	}
+	if observe {
+		monitor, err := votes.Start(ctx, env, chain, chain)
+		if err != nil {
+			return err
+		}
+		defer monitor.Close()
 	}
 	var header []byte
 	if pin != nil {

@@ -1,6 +1,6 @@
 # Peer-to-peer ICS-20 relay
 
-Each chain has one Go worker beside its non-voting Streamer. A worker follows committed packet events from its own reader and from the two other workers. It only submits to its **local** chain. No coordinator, Meridian instance, public RPC, general WebSocket or shared transaction signer participates in the data path.
+Each chain has one Go worker beside its non-voting Streamer. A worker follows committed packet events from its own reader and from the two other workers. It only submits to its **local** chain. No coordinator, operator dashboard, public RPC, general WebSocket or shared transaction signer participates in the data path.
 
 ```mermaid
 flowchart LR
