@@ -1,0 +1,35 @@
+-- Optional projections in the Phoenix archive. Never modify bank coverage.
+CREATE SCHEMA IF NOT EXISTS tla_shadow;
+CREATE TABLE IF NOT EXISTS tla_shadow.checkpoints(
+ incarnation bigint NOT NULL,
+ height bigint NOT NULL,
+ block_hash text NOT NULL,
+ block_time timestamptz NOT NULL,
+ observation jsonb NOT NULL,
+ PRIMARY KEY(incarnation,height)
+);
+CREATE TABLE IF NOT EXISTS tla_shadow.pools(
+ incarnation bigint NOT NULL,
+ height bigint NOT NULL,
+ lane text NOT NULL,contract text NOT NULL,asset text NOT NULL,
+ total numeric NOT NULL,amp_denom text,compounder_lp numeric NOT NULL,
+ unattributed numeric NOT NULL, reserves jsonb,positions jsonb NOT NULL,
+ PRIMARY KEY(incarnation,height,lane,asset),
+ FOREIGN KEY(incarnation,height) REFERENCES tla_shadow.checkpoints ON DELETE CASCADE
+);
+CREATE TABLE IF NOT EXISTS tla_shadow.flows(
+ incarnation bigint NOT NULL,
+ height bigint NOT NULL,tx_index integer NOT NULL,event_index integer NOT NULL,
+ observed_at timestamptz NOT NULL,tx_hash bytea NOT NULL,
+ registry_height bigint NOT NULL,lane text NOT NULL,contract text NOT NULL,
+ kind text NOT NULL,wallet text,asset text,lp numeric,shares numeric,claimed numeric,
+ attributes jsonb NOT NULL,
+ PRIMARY KEY(incarnation,height,tx_index,event_index)
+);
+CREATE INDEX IF NOT EXISTS tla_flow_wallet ON tla_shadow.flows(incarnation,wallet,height);
+CREATE TABLE IF NOT EXISTS tla_shadow.ranges(
+ incarnation bigint NOT NULL,lower_height bigint NOT NULL,upper_height bigint NOT NULL,
+ through_height bigint NOT NULL, gap text NOT NULL,
+ PRIMARY KEY(incarnation,lower_height),
+ CHECK (lower_height<=through_height AND through_height<=upper_height)
+);
