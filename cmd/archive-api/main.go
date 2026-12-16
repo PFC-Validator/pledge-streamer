@@ -89,7 +89,7 @@ func readerAPI(ctx context.Context, db *pgxpool.Pool, lane store.Lane) (http.Han
 		snapshot = os.Getenv("PLEDGE_TLA_SNAPSHOT")
 		shadow = os.Getenv("PLEDGE_TLA_SHADOW") == "1"
 	}
-	schema, err := gqlapi.HistoricalWithOptions(ctx, db, status.id, gqlapi.Options{TLASnapshot: snapshot, TLAShadow: shadow, TokenSnapshot: os.Getenv("PLEDGE_TOKEN_SNAPSHOT")})
+	schema, err := gqlapi.HistoricalWithOptions(ctx, db, status.id, gqlapi.Options{ViewPlan: os.Getenv("PLEDGE_STATE_VIEWS"), TLASnapshot: snapshot, TLAShadow: shadow, TokenSnapshot: os.Getenv("PLEDGE_TOKEN_SNAPSHOT")})
 	if err != nil {
 		return nil, err
 	}

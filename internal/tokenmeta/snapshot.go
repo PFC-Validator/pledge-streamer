@@ -67,16 +67,20 @@ func Text(s string, limit int) bool {
 
 func field(s *string, n int) bool { return s == nil || Text(*s, n) }
 
+func (e Entry) Valid() bool {
+	return !(!e.Key.Valid() || e.Symbol == nil && e.Name == nil && e.Decimals == nil ||
+		!field(e.Symbol, 64) || !field(e.Name, 256) || e.Decimals != nil && (*e.Decimals < 0 || *e.Decimals > 255) ||
+		(e.Symbol == nil) != (e.SymbolSource == nil) || (e.Name == nil) != (e.NameSource == nil) || (e.Decimals == nil) != (e.DecimalsSource == nil) ||
+		!field(e.SymbolSource, 128) || !field(e.NameSource, 128) || !field(e.DecimalsSource, 128))
+}
+
 func (s Snapshot) Validate() error {
 	if !Text(s.ChainID, 128) || !Text(s.Slug, 128) || s.Incarnation < 1 || s.Height < 1 || !hash.MatchString(s.Hash) || len(s.Tokens) == 0 || len(s.Tokens) > MaxTokens {
 		return errors.New("invalid token snapshot header or size")
 	}
 	seen := map[Key]bool{}
 	for _, e := range s.Tokens {
-		if !e.Key.Valid() || seen[e.Key] || e.Symbol == nil && e.Name == nil && e.Decimals == nil ||
-			!field(e.Symbol, 64) || !field(e.Name, 256) || e.Decimals != nil && (*e.Decimals < 0 || *e.Decimals > 255) ||
-			(e.Symbol == nil) != (e.SymbolSource == nil) || (e.Name == nil) != (e.NameSource == nil) || (e.Decimals == nil) != (e.DecimalsSource == nil) ||
-			!field(e.SymbolSource, 128) || !field(e.NameSource, 128) || !field(e.DecimalsSource, 128) {
+		if seen[e.Key] || !e.Valid() {
 			return errors.New("invalid or duplicate token snapshot entry")
 		}
 		seen[e.Key] = true

@@ -37,4 +37,33 @@ The source field is `snapshot`. Field sources identify operator labels, bank met
 
 ## State boundaries
 
-The embedded reader can query the chain application in process at a retained height. A standalone archive has events, configured store changes and selected observations. A smart query may need contract code, multiple stores and other contracts. A log of events alone cannot replay that execution. This resolver only reads an in-memory index. It never issues network requests from user input. A future embedded collector can produce the same catalog from pinned application reads. Keep any general node-backed smart-query endpoint separate, with explicit supported contracts and messages, query gas and concurrency limits, response bounds and verified query heights.
+The embedded reader can query the chain application in process at a retained height. A standalone archive has events, configured store changes and selected observations. A smart query may need contract code, multiple stores and other contracts. A log of events alone cannot replay that execution.
+
+## Embedded observations
+
+Enable a [view plan](../examples/state-views/phoenix.json) with PLEDGE_STATE_VIEWS pointing to its read-only JSON file. Call comet38.StartViews once after the host verifies network and fork identity. Empty configuration starts no collector or listener. The plan must match the host chainId and slug. Use the chain ID as slug on testnet relay hosts. Each reader needs its own addresses, denoms and supported modules. A light client lacks the application to execute these reads.
+
+| Plan fields in addition to name | Local query |
+| --- | --- |
+| denom | Bank metadata. Optional symbol supplies an operator label. Optional contract supplies an Astroport registry when bank precision is missing. |
+| account and denom | Bank balance in base units, encoded as a decimal string |
+| contract | CW20 token_info |
+| contract and msg | Fixed smart query such as {"pool":{}} or {"balance":{"address":"..."}} |
+
+The embedded listener accepts POST /graphql on 127.0.0.1:8803. It only reads cached data. GraphQL clients cannot provide addresses for execution, arbitrary messages or node URLs. Only configure trusted, inexpensive contracts. This is a best-effort observer and does not replace an execution-time quote.
+
+```graphql
+{
+  stateViewNames
+  contractState(name: "amp-pool") { source height blockHash blockTime data }
+  tokenMetadata(denom: "ibc/4B44179AC2F0BEE50C16A673B3B886398988692885B2848A1C8AEF27148B3961") {
+    source symbol decimals height blockHash
+  }
+}
+```
+
+The plan is limited to 64 KiB and 16 names, each fixed message to 2 KiB and each application response to 48 KiB. A single worker samples the current committed height on startup and after at least everyBlocks more blocks. New block events wake it, with a five-second recovery check. Reads share a cooperative 1.5 second deadline. An in-process application call can outlast the deadline. A failed query, unsupported module, height mismatch or changed head discards the entire sample. Check height and blockTime for freshness even when the chain stalls.
+
+The local source is embedded. An archive-enabled host can also write sparse observations to state_baselines. Use the same plan on archive-api or in gqlapi.Options.ViewPlan. The archive source is archive and serves the latest retained complete observation, potentially behind the local cache. Add height to contractState for an exact observation. The data field contains JSON text. A missing name or height returns null. A configured token view takes precedence over a snapshot even if the observation is missing.
+
+Each write checks block and application hashes against the archive. The profile includes a digest of the plan, so changing it starts a distinct series. The queue holds four pending samples and retries each for up to 45 seconds to accommodate archive lag. A full queue or expired write leaves a logged gap. Crashes can lose pending samples. The bank change journal stays separate. Block backfill alone cannot reconstruct previously unobserved smart query results.

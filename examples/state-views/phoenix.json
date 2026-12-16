@@ -1,0 +1,30 @@
+{
+  "chainId": "phoenix-1",
+  "slug": "phoenix-1",
+  "everyBlocks": 60,
+  "queries": [
+    {
+      "denom": "ibc/4B44179AC2F0BEE50C16A673B3B886398988692885B2848A1C8AEF27148B3961",
+      "symbol": "FUEL",
+      "name": "fuel",
+      "contract": "terra1zuf8fla02926nhpfvk09k2pg6qv9aayflp0qt4a0msppu2h4exqs6af275"
+    },
+    {
+      "denom": "ibc/88386AC48152D48B34B082648DF836F975506F0B57DBBFC10A54213B1BF484CB",
+      "symbol": "WBTC",
+      "name": "wbtc",
+      "contract": "terra1zuf8fla02926nhpfvk09k2pg6qv9aayflp0qt4a0msppu2h4exqs6af275"
+    },
+    {
+      "name": "astro-lp",
+      "contract": "terra1h840qkh5pqmrvnt6d3m97slcl3q8k6czv67rrmnydp96xwda2afsghwnjr"
+    },
+    {
+      "name": "amp-pool",
+      "contract": "terra1cupwgntu082ypw2ztgtxfzcenexcu6ggp5zzunn3yzfwgrvdcclqgjrjqg",
+      "msg": {
+        "pool": {}
+      }
+    }
+  ]
+}

@@ -98,74 +98,13 @@ func (n node) smart(ctx context.Context, address, msg string, out any) error {
 }
 
 func (n node) lookup(ctx context.Context, a asset, registry string) (tokenmeta.Entry, error) {
-	e := tokenmeta.Entry{Key: a.Key}
-	if a.CW20 != "" {
-		var v struct {
-			Symbol, Name string
-			Decimals     *int32
-		}
-		if err := n.smart(ctx, a.CW20, `{"token_info":{}}`, &v); err != nil {
-			return e, err
-		}
-		source := "cw20.token_info"
-		if v.Symbol != "" {
-			e.Symbol, e.SymbolSource = &v.Symbol, &source
-		}
-		if v.Name != "" {
-			e.Name, e.NameSource = &v.Name, &source
-		}
-		if v.Decimals != nil {
-			e.Decimals, e.DecimalsSource = v.Decimals, &source
-		}
-		return e, nil
-	}
-	var response struct {
-		Metadata struct {
-			Base, Display, Name, Symbol string
-			Units                       []struct {
-				Denom    string
-				Exponent *int32
-			} `json:"denom_units"`
+	var bank struct{ Metadata tokenmeta.Bank }
+	if a.Denom != "" {
+		if err := n.get(ctx, "/cosmos/bank/v1beta1/denoms_metadata_by_query_string?denom="+url.QueryEscape(a.Denom), &bank); err != nil {
+			return tokenmeta.Entry{}, err
 		}
 	}
-	if err := n.get(ctx, "/cosmos/bank/v1beta1/denoms_metadata_by_query_string?denom="+url.QueryEscape(a.Denom), &response); err != nil {
-		return e, err
-	}
-	b := response.Metadata
-	if b.Base != a.Denom {
-		return e, errors.New("mismatched bank denom")
-	}
-	source := "bank"
-	if a.Symbol != "" {
-		label := "operator"
-		e.Symbol, e.SymbolSource = &a.Symbol, &label
-	} else if b.Symbol != "" && !strings.Contains(b.Symbol, "/") && !strings.HasPrefix(strings.ToLower(b.Symbol), "0x") {
-		e.Symbol, e.SymbolSource = &b.Symbol, &source
-	}
-	if b.Name != "" && !strings.Contains(b.Name, "/") {
-		e.Name, e.NameSource = &b.Name, &source
-	}
-	// An IBC trace's base unit alone says nothing about display precision.
-	for _, unit := range b.Units {
-		if b.Display != "" && unit.Denom == b.Display && unit.Exponent != nil {
-			if e.Decimals != nil {
-				return e, errors.New("duplicate bank display unit")
-			}
-			e.Decimals, e.DecimalsSource = unit.Exponent, &source
-		}
-	}
-	if e.Decimals == nil && registry != "" {
-		msg, _ := json.Marshal(map[string]any{"native_token": map[string]string{"denom": a.Denom}})
-		var d *int32
-		if err := n.smart(ctx, registry, string(msg), &d); err != nil {
-			return e, err
-		}
-		if d != nil {
-			src := "astroport:" + registry
-			e.Decimals, e.DecimalsSource = d, &src
-		}
-	}
-	return e, nil
+	return tokenmeta.Resolve(ctx, a.Key, a.Symbol, registry, bank.Metadata, n.smart)
 }
 
 func capture(ctx context.Context, n node, p plan, h int) (tokenmeta.Snapshot, error) {

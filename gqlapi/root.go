@@ -6,6 +6,7 @@ import (
 	"errors"
 	"sync"
 
+	"github.com/PFC-Validator/pledge-streamer/appviews"
 	"github.com/PFC-Validator/pledge-streamer/internal/tla"
 	"github.com/PFC-Validator/pledge-streamer/internal/tokenmeta"
 
@@ -15,7 +16,7 @@ import (
 
 const querySDL = `
 type Query {
-` + archiveFields + reportFields + governanceFields + historyFields + tokenFields + `
+` + archiveFields + reportFields + governanceFields + historyFields + tokenFields + viewFields + `
  tlaLiquidity: TLALiquidity
  tlaLiquidityShadow(height: Int): String
  tlaRewards(height: Int): TLARewards
@@ -27,7 +28,7 @@ type Query {
  accountActivity(address: String!, role: String, height: Int, limit: Int, before: String, success: Boolean, minHeight: Int, maxHeight: Int, from: String, until: String): TransactionPage!
  contractEvents(height: Int!, contract: String): [ContractEvent!]!
 }
-` + archiveTypes + reportTypes + governanceTypes + historyTypes + tokenTypes + `
+` + archiveTypes + reportTypes + governanceTypes + historyTypes + tokenTypes + viewTypes + `
 `
 const subscriptionSDL = `
 type Subscription {
@@ -69,6 +70,7 @@ func HistoricalWithShadow(db *pgxpool.Pool, id int64, path string, enabled bool)
 
 // Options configures local read-only projections for one archive incarnation.
 type Options struct {
+	ViewPlan      string
 	TLASnapshot   string
 	TLAShadow     bool
 	TokenSnapshot string
@@ -79,7 +81,20 @@ func configured(ctx context.Context, db *pgxpool.Pool, id int64, opts Options) (
 	if err != nil {
 		return nil, err
 	}
-	return &Root{db: db, id: id, tla: &tla.Cache{Path: opts.TLASnapshot}, shadow: opts.TLAShadow, tokens: tokens}, nil
+	plan, err := appviews.Load(opts.ViewPlan)
+	if err != nil {
+		return nil, err
+	}
+	var cache *appviews.Cache
+	if plan != nil {
+		var matches bool
+		err = db.QueryRow(ctx, "SELECT EXISTS(SELECT FROM incarnations i CROSS JOIN lane_details l WHERE i.id=$1 AND i.chain_id=$2 AND l.slug=$3)", id, plan.ChainID, plan.Slug).Scan(&matches)
+		if err != nil || !matches {
+			return nil, errors.New("state view archive identity mismatch")
+		}
+		cache = &appviews.Cache{Plan: plan}
+	}
+	return &Root{views: cache, db: db, id: id, tla: &tla.Cache{Path: opts.TLASnapshot}, shadow: opts.TLAShadow, tokens: tokens}, nil
 }
 
 func HistoricalWithOptions(ctx context.Context, db *pgxpool.Pool, id int64, opts Options) (*graphql.Schema, error) {
@@ -176,6 +191,7 @@ func (s *stream[T]) active() bool { s.mu.Lock(); defer s.mu.Unlock(); return len
 func (r *QueryResolver) TlaLiquidity() *tla.View { return r.tla.Load() }
 
 type Root struct {
+	views    *appviews.Cache
 	tokens   map[tokenmeta.Key]*tokenResult
 	shadow   bool
 	tla      *tla.Cache

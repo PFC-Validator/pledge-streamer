@@ -2,6 +2,7 @@ package gqlapi
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"os"
 	"time"
@@ -80,7 +81,7 @@ func tokenIndex(s tokenmeta.Snapshot) map[tokenmeta.Key]*tokenResult {
 	return index
 }
 
-func (r *QueryResolver) TokenMetadata(a struct{ Denom, CW20 *string }) (*tokenResult, error) {
+func (r *QueryResolver) TokenMetadata(ctx context.Context, a struct{ Denom, CW20 *string }) (*tokenResult, error) {
 	if (a.Denom == nil) == (a.CW20 == nil) {
 		return nil, errors.New("supply exactly one of denom or cw20")
 	}
@@ -92,6 +93,22 @@ func (r *QueryResolver) TokenMetadata(a struct{ Denom, CW20 *string }) (*tokenRe
 	}
 	if !key.Valid() {
 		return nil, errors.New("invalid exact token identifier")
+	}
+	if r.views != nil {
+		for _, q := range r.views.Plan.Queries {
+			if q.Token() != key {
+				continue
+			}
+			v, err := r.view(ctx, q.Name, nil)
+			if err != nil || v == nil {
+				return nil, err
+			}
+			var e tokenmeta.Entry
+			if json.Unmarshal([]byte(v.raw), &e) != nil || e.Key != key || !e.Valid() {
+				return nil, errArchive
+			}
+			return &tokenResult{Symbol: e.Symbol, Name: e.Name, Decimals: e.Decimals, SymbolSource: e.SymbolSource, NameSource: e.NameSource, DecimalsSource: e.DecimalsSource, Source: v.Source, Height: v.Height, BlockHash: v.BlockHash}, nil
+		}
 	}
 	return r.tokens[key], nil
 }
