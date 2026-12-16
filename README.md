@@ -32,6 +32,7 @@ Open [the local API directory](http://127.0.0.1:8798/) or inspect `/status.json`
 | --- | --- | --- | --- |
 | Standalone `streamer` | Trusted RPC | Unavailable | Unavailable |
 | Embedded [CometBFT 0.38 adapter](adapters/comet38/reader.go) | Node block and result stores | Height-bound ABCI reads | Requires successful admission callback |
+| Embedded [Tendermint 0.34 adapter](adapters/tendermint34/README.md) | Current committed head callback | Height-bound ABCI views | Unavailable |
 
 Embed [reader](reader/reader.go) in the chain application for native access. Pass a configured `reader.Reader` and the running node's RPC environment to `comet38.Run`. Set `Config.Local` to `comet38.Local(env)` for operator-defined ABCI reads. For mempool feeds set `Config.Admissions` and wire `comet38.Admission(r)` into the host's successful CheckTx path. The event bus alone cannot supply these arrivals. Stop callbacks before closing the reader. The host owns P2P, consensus, application state and the SDK version.
 
@@ -120,6 +121,7 @@ The worker commits the module state, cursor and any new receipt atomically. Read
 go vet ./...
 go test -race ./...
 (cd adapters/comet38 && go vet ./... && go test ./...)
+(cd adapters/tendermint34 && go vet ./... && go test -race ./...)
 ```
 
 For integration tests set `PLEDGE_TEST_DATABASE_URL` to a disposable PostgreSQL 18 database and `PLEDGE_COUNT_WASM` to the compiled count example. Use a separate, disposable AGE database with the graph initialized for `PLEDGE_TEST_AGE_URL`.

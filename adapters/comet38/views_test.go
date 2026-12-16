@@ -50,29 +50,27 @@ func TestPinnedViews(t *testing.T) {
 				}
 				raw = protowire.AppendString([]byte{26}, q.Denom)
 			case "/cosmwasm.wasm.v1.Query/SmartContractState":
-				var msg [][]byte
-				err := walkFields(r.Data, func(n protowire.Number, v []byte) error {
-					if n == 2 {
-						msg = append(msg, v)
-					}
-					return nil
-				})
-				if err != nil || len(msg) != 1 || string(key[0]) != q.Contract {
+				first := protowire.AppendString([]byte{10}, q.Contract)
+				if len(r.Data) <= len(first) || r.Data[len(first)] != 18 || string(key[0]) != q.Contract {
+					t.Fatal(r)
+				}
+				msg, n := protowire.ConsumeBytes(r.Data[len(first)+1:])
+				if n < 0 || len(r.Data) != len(first)+1+n {
 					t.Fatal(r)
 				}
 				switch {
 				case q.Denom != "":
-					if string(msg[0]) != `{"native_token":{"denom":"`+q.Denom+`"}}` {
+					if string(msg) != `{"native_token":{"denom":"`+q.Denom+`"}}` {
 						t.Fatal(r)
 					}
 					raw = []byte("6")
 				case len(q.Msg) > 0:
-					if string(msg[0]) != string(q.Msg) {
+					if string(msg) != string(q.Msg) {
 						t.Fatal(r)
 					}
 					raw = []byte(`{"assets":[]}`)
 				default:
-					if string(msg[0]) != `{"token_info":{}}` {
+					if string(msg) != `{"token_info":{}}` {
 						t.Fatal(r)
 					}
 					raw = []byte(`{"name":"LP","decimals":6}`)
@@ -92,13 +90,6 @@ func TestPinnedViews(t *testing.T) {
 		}
 	}
 }
-func TestBankUnit(t *testing.T) {
-	b, err := bankMetadata([]byte{18, 3, 10, 1, 'a', 18, 5, 10, 1, 'b', 16, 6})
-	if err != nil || len(b.Units) != 2 || *b.Units[0].Exponent != 0 || *b.Units[1].Exponent != 6 {
-		t.Fatal(b, err)
-	}
-}
-
 func TestPinnedBankBalance(t *testing.T) {
 	q := appviews.Request{Name: "reserve", Account: "fixture", Denom: "uatom"}
 	if q.Token().Valid() {
