@@ -31,6 +31,8 @@ type Config struct {
 	// heads. The callback runs serially outside consensus and must return
 	// promptly. Heads may be coalesced. It is not a durable archive feed.
 	OnCommit func(appviews.Head)
+	// VoteSources requires the acceptance hook in vote-hook.patch.
+	VoteSources bool
 }
 
 func (c Config) verify(meta *types.BlockMeta, plan *appviews.Plan) error {
@@ -41,8 +43,8 @@ func (c Config) verify(meta *types.BlockMeta, plan *appviews.Plan) error {
 	if plan != nil && (plan.ChainID != c.ChainID || plan.Slug != c.Slug) {
 		return errors.New("state view host mismatch")
 	}
-	if plan == nil && c.OnCommit == nil {
-		return errors.New("reader requires an application view plan or committed head callback")
+	if plan == nil && c.OnCommit == nil && !c.VoteSources {
+		return errors.New("reader requires application views, committed heads or vote sources")
 	}
 	return nil
 }
@@ -63,7 +65,7 @@ func identity(st sm.State, c Config, local []byte) error {
 }
 
 // Start attaches after Node.Start and returns an idempotent shutdown function.
-// Stop before closing the node. No listener opens without PLEDGE_STATE_VIEWS.
+// Stop before closing the node. State views and vote sources are independently optional.
 func Start(ctx context.Context, n *node.Node, c Config) (func(), error) {
 	if err := ctx.Err(); err != nil {
 		return nil, err
@@ -98,8 +100,18 @@ func Start(ctx context.Context, n *node.Node, c Config) (func(), error) {
 			return nil, err
 		}
 	}
+	closeVotes := func() {}
+	if c.VoteSources {
+		r.votes, closeVotes, err = startVotes(n, c.ChainID, c.Slug)
+		if err != nil {
+			cancel()
+			closeServer()
+			return nil, err
+		}
+	}
 	wg.Go(func() {
 		defer closeServer()
+		defer closeVotes()
 		r.watch(run, n.EventBus(), n.Quit())
 	})
 	return sync.OnceFunc(func() { cancel(); wg.Wait() }), nil
@@ -111,6 +123,7 @@ type reader struct {
 	state             func() sm.State
 	syncing           func() bool
 	read              appviews.Read
+	votes             *voteMonitor
 	cache             *appviews.Cache
 	observed, emitted int64
 }
@@ -141,6 +154,9 @@ func (r *reader) head() (appviews.Head, bool) {
 }
 
 func (r *reader) sample(ctx context.Context) {
+	if r.votes != nil {
+		r.votes.refresh(r.state(), r.syncing())
+	}
 	h, ok := r.head()
 	if !ok || h.Height < r.observed || h.Height < r.emitted {
 		if r.cache != nil {

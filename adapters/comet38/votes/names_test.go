@@ -66,7 +66,7 @@ func TestReadNames(t *testing.T) {
 			if err == nil || names != nil {
 				t.Fatal("accepted mixed-height names")
 			}
-		} else if err != nil || len(names) != 2 || names["66687AADF862BD776C8FC18B8E9F8E2008971485"] != (Name{"PFC", "0"}) || names["72CD6E8422C407FB6D098690F1130B7DED7EC2F7"] != (Name{"PFC", "1"}) {
+		} else if err != nil || len(names) != 2 || names["66687AADF862BD776C8FC18B8E9F8E2008971485"] != (Name{Moniker: "PFC", Operator: "0"}) || names["72CD6E8422C407FB6D098690F1130B7DED7EC2F7"] != (Name{Moniker: "PFC", Operator: "1"}) {
 			t.Fatal(names, err)
 		}
 	}

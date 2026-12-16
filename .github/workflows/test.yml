@@ -57,9 +57,9 @@ jobs:
           done
       - name: Run unit and PostgreSQL integration tests
         env:
-          PLEDGE_TEST_DATABASE_URL: postgres://postgres@127.0.0.1:${{ job.services.postgres.ports[5432] }}/streamer?sslmode=disable
+          PLEDGE_TEST_DATABASE_URL: postgres://postgres@127.0.0.1:${{ job.services.postgres.ports['5432'] }}/streamer?sslmode=disable
           # Fresh service container. Use a separate database from the archive fixtures.
-          TLA_EMPTY_TEST_DATABASE: postgres://postgres@127.0.0.1:${{ job.services.postgres.ports[5432] }}/postgres?sslmode=disable
+          TLA_EMPTY_TEST_DATABASE: postgres://postgres@127.0.0.1:${{ job.services.postgres.ports['5432'] }}/postgres?sslmode=disable
           PLEDGE_COUNT_WASM: ${{ runner.temp }}/count.wasm
         run: |
           go vet ./...
@@ -75,5 +75,7 @@ jobs:
         run: |
           go vet ./...
           go test -race -count=1 ./...
+          # Compile against the actual hooked consensus source in a disposable tree.
+          ./test-host.sh
       - name: Check module metadata
         run: git diff --exit-code -- go.mod go.sum adapters/comet38/go.mod adapters/comet38/go.sum adapters/tendermint34/go.mod adapters/tendermint34/go.sum
