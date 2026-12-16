@@ -59,6 +59,8 @@ Choose one stream per module. Each invocation receives a JSON envelope and retur
 
 Operators install up to eight modules via absolute file paths and SHA-256 digests at startup. The sandbox supplies no wallet, signing, direct networking or SQL access. Each module can declare [cached HTTPS feeds and PostgreSQL views](inputs/README.md) under `inputs`. Embedded hosts can supply fixed `local` queries. Unavailable required inputs produce an error frame. Keep the listeners on a trusted network. They have no built-in user authentication or remote code upload.
 
+See the [Phoenix failure-burst app](examples/failure-burst/) for a Wasm rule, tests and a Go client that follows the signal feed.
+
 ## Observe IBC transfers
 
 Use the [private IBC operator console](docs/ibc-admin.md) to monitor multiple Streamers, compare both ends of a path and review recovery requests.
