@@ -1,0 +1,49 @@
+--- a/consensus/state.go
++++ b/consensus/state.go
+@@ -8,6 +8,7 @@
+ 	"os"
+ 	"runtime/debug"
+ 	"sort"
++	"sync/atomic"
+ 	"time"
+ 
+ 	"github.com/gogo/protobuf/proto"
+@@ -40,6 +41,16 @@
+ 	errPubKeyIsNotSet = errors.New("pubkey is not set. Look for \"Can't get private validator pubkey\" errors")
+ )
+ 
++// SetVoteObserver installs a nonblocking observer. The caller may only copy
++// vote fields. Never retain the vote or call back into consensus here.
++func (cs *State) SetVoteObserver(fn func(*types.Vote, p2p.ID, time.Time)) {
++	if fn == nil {
++		cs.voteObserver.Store(nil)
++		return
++	}
++	cs.voteObserver.Store(&fn)
++}
++
+ var msgQueueSize = 1000
+ 
+ // msgs from the reactor which may update the state
+@@ -77,6 +88,7 @@
+ // The internal state machine receives input from peers, the internal validator, and from a timer.
+ type State struct {
+ 	service.BaseService
++	voteObserver atomic.Pointer[func(*types.Vote, p2p.ID, time.Time)]
+ 
+ 	// config details
+ 	config        *cfg.ConsensusConfig
+@@ -1950,7 +1962,13 @@
+ 
+ // Attempt to add the vote. if its a duplicate signature, dupeout the validator
+ func (cs *State) tryAddVote(vote *types.Vote, peerID p2p.ID) (bool, error) {
++	seen := time.Now()
+ 	added, err := cs.addVote(vote, peerID)
++	if added && err == nil && peerID != "" && !cs.replayMode {
++		if fn := cs.voteObserver.Load(); fn != nil {
++			(*fn)(vote, peerID, seen)
++		}
++	}
+ 	if err != nil {
+ 		// If the vote height is off, we'll just ignore it,
+ 		// But if it's a conflicting sig, add it to the cs.evpool.

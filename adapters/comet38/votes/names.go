@@ -7,6 +7,7 @@ import (
 	"strings"
 	"unicode"
 
+	shared "github.com/PFC-Validator/pledge-streamer/votes"
 	abci "github.com/cometbft/cometbft/abci/types"
 	"github.com/cometbft/cometbft/crypto/ed25519"
 	"github.com/cosmos/gogoproto/proto"
@@ -18,13 +19,8 @@ type Query interface {
 	Query(context.Context, *abci.RequestQuery) (*abci.ResponseQuery, error)
 }
 
-type Name struct {
-	Moniker  string `json:"moniker,omitempty"`
-	Operator string `json:"operator,omitempty"`
-}
-
-// Names is keyed by uppercase hexadecimal consensus address.
-type Names map[string]Name
+type Name = shared.Name
+type Names = shared.Names
 
 // Wire projections of cosmos.staking.v1beta1.Query/Validators and the
 // pagination messages. Do not pull a host's particular SDK into the adapter.

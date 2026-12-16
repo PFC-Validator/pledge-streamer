@@ -3,11 +3,11 @@ package votes
 import (
 	"bytes"
 	"context"
-	"encoding/json"
 	"errors"
-	"net"
+
+	shared "github.com/PFC-Validator/pledge-streamer/votes"
 	"net/http"
-	"sort"
+
 	"sync"
 	"sync/atomic"
 	"time"
@@ -18,14 +18,7 @@ import (
 	"github.com/cometbft/cometbft/types"
 )
 
-type Row struct {
-	Name
-	Validator string  `json:"validator"`
-	Last      *Source `json:"last_vote"`
-	Pinned    bool    `json:"operator_mapped"`
-	Fresh     bool    `json:"fresh"`
-	Eligible  bool    `json:"relay_eligible"`
-}
+type Row = shared.Row[p2p.ID]
 
 type head struct {
 	height  int64
@@ -58,21 +51,17 @@ func Start(ctx context.Context, env *rpc.Environment, chain, slug string) (*Moni
 	if err := m.refresh(); err != nil {
 		return nil, err
 	}
-	ln, err := net.Listen("tcp", "127.0.0.1:8802")
+	closeServer, err := shared.Listen(m.Handler(nil))
 	if err != nil {
 		return nil, err
 	}
-	mux := http.NewServeMux()
-	mux.HandleFunc("GET /vote_sources", m.Handler(nil))
-	srv := &http.Server{Handler: mux, ReadHeaderTimeout: 3 * time.Second, ReadTimeout: 5 * time.Second, WriteTimeout: 5 * time.Second, IdleTimeout: 20 * time.Second, MaxHeaderBytes: 8192}
 	run, cancel := context.WithCancel(ctx)
 	src.SetVoteObserver(m.Observe)
 	var wg sync.WaitGroup
-	wg.Add(3)
-	go func() { defer wg.Done(); _ = srv.Serve(ln) }()
+	wg.Add(2)
 	go func() { defer wg.Done(); m.watch(run) }()
 	go func() { defer wg.Done(); m.directory(run) }()
-	m.close = sync.OnceFunc(func() { src.SetVoteObserver(nil); cancel(); srv.Close(); wg.Wait() })
+	m.close = sync.OnceFunc(func() { src.SetVoteObserver(nil); cancel(); closeServer(); wg.Wait() })
 	return m, nil
 }
 
@@ -87,7 +76,7 @@ func (m *Monitor) refresh() error {
 	next := head{height: s.LastBlockHeight, next: s.Validators.GetProposer().Address.String(), syncing: m.env.ConsensusReactor.WaitSync()}
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	if m.tip.height != next.height || m.active.Load() == nil {
+	if m.tip.height != next.height || !m.Initialized() {
 		m.Refresh(s.Validators)
 	}
 	m.tip = next
@@ -179,27 +168,13 @@ func Connected(peer p2p.Peer, id p2p.ID, chain string, height int64) bool {
 func (m *Monitor) Handler(pinned func(string) bool) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		m.mu.RLock()
-		tip, slots := m.tip, m.active.Load()
+		tip, index := m.tip, m.Index()
 		m.mu.RUnlock()
-		now := time.Now().UTC()
-		rows := []Row{}
-		names := m.names.Load()
-		if slots != nil {
-			peers := m.env.P2PPeers.Peers()
-			for addr, slot := range *slots {
-				v := slot.Load()
-				fresh := v.fresh(tip.height, now)
-				eligible := fresh && !tip.syncing && Connected(peers.Get(v.Peer), v.Peer, m.chain, tip.height)
-				row := Row{Validator: addr, Last: v, Pinned: pinned != nil && pinned(addr), Fresh: fresh, Eligible: eligible}
-				if names != nil {
-					row.Name = (*names)[addr]
-				}
-				rows = append(rows, row)
-			}
+		var names Names
+		if n := m.names.Load(); n != nil {
+			names = *n
 		}
-		sort.Slice(rows, func(i, j int) bool { return rows[i].Validator < rows[j].Validator })
-		w.Header().Set("Cache-Control", "no-store")
-		w.Header().Set("Content-Type", "application/json")
-		_ = json.NewEncoder(w).Encode(map[string]any{"mode": "embedded", "chain": m.chain, "slug": m.slug, "syncing": tip.syncing, "height": tip.height, "next_proposer": tip.next, "as_of": now, "validators": rows})
+		peers := m.env.P2PPeers.Peers()
+		index.Write(w, m.chain, m.slug, tip.height, tip.next, tip.syncing, names, pinned, func(id p2p.ID) bool { return Connected(peers.Get(id), id, m.chain, tip.height) })
 	}
 }
