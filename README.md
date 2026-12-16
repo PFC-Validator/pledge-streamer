@@ -94,6 +94,8 @@ For read-only Phoenix access from an MCP client, see the [archive MCP guide](doc
 | 127.0.0.1:8080 | Explorer REST |
 | 127.0.0.1:8787 | Trusted archive REST, historical GraphQL at `/graphql`, replay and [summary receipts](docs/summary-api.md) |
 
+See [token metadata and named state views](docs/token-metadata.md) for optional pinned application queries and the loopback GraphQL listener.
+
 See the [historical GraphQL guide](docs/history-api.md) for store snapshots and changes, nested Cosmos messages, indexed contract events and the schema 3 upgrade procedure.
 
 ### Publish summaries

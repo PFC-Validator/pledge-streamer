@@ -131,6 +131,11 @@ func serveNative(ctx context.Context, env *core.Environment, chain, dir string, 
 			return err
 		}
 		defer monitor.Close()
+		stopViews, err := StartViews(ctx, env, chain, chain, nil)
+		if err != nil {
+			return err
+		}
+		defer stopViews()
 	}
 	var header []byte
 	if pin != nil {
