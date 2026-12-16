@@ -99,3 +99,5 @@ Send a complete, ordered batch for each captured height, including a non-nil emp
 3. Start the upgraded worker or call `archive.Open` to migrate. Check that read-only API roles can select the new tables. The migration adds monthly partitions for existing months. New blocks receive their message and event rows atomically.
 4. The running worker replays retained blocks in batches of 32, newest first. A fill-only job skips the background replay. Embedded hosts can call `a.IndexHistory(ctx, 32)` until it returns zero, handling any errors before continuing. Replay uses archived transaction bytes and block results and leaves the live cursor alone.
 5. Check `complete` for the report windows and inspect state coverage separately. The migration enables no new reader stores. Monthly retention removes message paths, events and baselines with their blocks. The retention tool prunes expired journal rows. Seed a more recent baseline before an older one expires if long-lived keys must remain queryable.
+
+See [token metadata](token-metadata.md) for exact-denom and CW20 lookups from a pinned local snapshot.

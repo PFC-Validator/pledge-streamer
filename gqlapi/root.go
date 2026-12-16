@@ -7,6 +7,7 @@ import (
 	"sync"
 
 	"github.com/PFC-Validator/pledge-streamer/internal/tla"
+	"github.com/PFC-Validator/pledge-streamer/internal/tokenmeta"
 
 	graphql "github.com/graph-gophers/graphql-go"
 	"github.com/jackc/pgx/v5/pgxpool"
@@ -14,7 +15,7 @@ import (
 
 const querySDL = `
 type Query {
-` + archiveFields + reportFields + governanceFields + historyFields + `
+` + archiveFields + reportFields + governanceFields + historyFields + tokenFields + `
  tlaLiquidity: TLALiquidity
  tlaLiquidityShadow(height: Int): String
  tlaRewards(height: Int): TLARewards
@@ -26,7 +27,7 @@ type Query {
  accountActivity(address: String!, role: String, height: Int, limit: Int, before: String, success: Boolean, minHeight: Int, maxHeight: Int, from: String, until: String): TransactionPage!
  contractEvents(height: Int!, contract: String): [ContractEvent!]!
 }
-` + archiveTypes + reportTypes + governanceTypes + historyTypes + `
+` + archiveTypes + reportTypes + governanceTypes + historyTypes + tokenTypes + `
 `
 const subscriptionSDL = `
 type Subscription {
@@ -63,7 +64,29 @@ func HistoricalWithSnapshots(db *pgxpool.Pool, id int64, path string) (*graphql.
 
 // HistoricalWithShadow opts a verified Phoenix lane into parallel read-only reports.
 func HistoricalWithShadow(db *pgxpool.Pool, id int64, path string, enabled bool) (*graphql.Schema, error) {
-	root := &Root{db: db, id: id, tla: &tla.Cache{Path: path}, shadow: enabled}
+	return HistoricalWithOptions(context.Background(), db, id, Options{TLASnapshot: path, TLAShadow: enabled})
+}
+
+// Options configures local read-only projections for one archive incarnation.
+type Options struct {
+	TLASnapshot   string
+	TLAShadow     bool
+	TokenSnapshot string
+}
+
+func configured(ctx context.Context, db *pgxpool.Pool, id int64, opts Options) (*Root, error) {
+	tokens, err := loadTokens(ctx, db, id, opts.TokenSnapshot)
+	if err != nil {
+		return nil, err
+	}
+	return &Root{db: db, id: id, tla: &tla.Cache{Path: opts.TLASnapshot}, shadow: opts.TLAShadow, tokens: tokens}, nil
+}
+
+func HistoricalWithOptions(ctx context.Context, db *pgxpool.Pool, id int64, opts Options) (*graphql.Schema, error) {
+	root, err := configured(ctx, db, id, opts)
+	if err != nil {
+		return nil, err
+	}
 	return graphql.ParseSchema("schema { query: Query }\n"+querySDL+objectSDL, &schemaRoot{root}, limits()...)
 }
 
@@ -153,6 +176,7 @@ func (s *stream[T]) active() bool { s.mu.Lock(); defer s.mu.Unlock(); return len
 func (r *QueryResolver) TlaLiquidity() *tla.View { return r.tla.Load() }
 
 type Root struct {
+	tokens   map[tokenmeta.Key]*tokenResult
 	shadow   bool
 	tla      *tla.Cache
 	db       *pgxpool.Pool
@@ -169,7 +193,14 @@ func (r *Root) Query() *QueryResolver               { return &QueryResolver{r} }
 func (r *Root) Subscription() *SubscriptionResolver { return &SubscriptionResolver{r} }
 
 func New(db *pgxpool.Pool, id int64) (*Root, *graphql.Schema, error) {
-	r := &Root{db: db, id: id}
+	return NewWithOptions(context.Background(), db, id, Options{})
+}
+
+func NewWithOptions(ctx context.Context, db *pgxpool.Pool, id int64, opts Options) (*Root, *graphql.Schema, error) {
+	r, err := configured(ctx, db, id, opts)
+	if err != nil {
+		return nil, nil, err
+	}
 	schema, err := graphql.ParseSchema(Schema, &schemaRoot{r}, limits()...)
 	return r, schema, err
 }

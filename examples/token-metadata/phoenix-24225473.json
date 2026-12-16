@@ -1,0 +1,32 @@
+{
+  "chainId": "phoenix-1",
+  "slug": "phoenix-1",
+  "incarnation": 1,
+  "height": 24225473,
+  "hash": "2771575E0604CDDBDE1119CB35CB95ADDD161D1F187999E255EAEF8B438CDD32",
+  "tokens": [
+    {
+      "denom": "ibc/4B44179AC2F0BEE50C16A673B3B886398988692885B2848A1C8AEF27148B3961",
+      "symbol": "FUEL",
+      "decimals": 6,
+      "symbolSource": "operator",
+      "decimalsSource": "astroport:terra1zuf8fla02926nhpfvk09k2pg6qv9aayflp0qt4a0msppu2h4exqs6af275"
+    },
+    {
+      "denom": "ibc/88386AC48152D48B34B082648DF836F975506F0B57DBBFC10A54213B1BF484CB",
+      "symbol": "WBTC",
+      "decimals": 8,
+      "symbolSource": "operator",
+      "decimalsSource": "astroport:terra1zuf8fla02926nhpfvk09k2pg6qv9aayflp0qt4a0msppu2h4exqs6af275"
+    },
+    {
+      "cw20": "terra1h840qkh5pqmrvnt6d3m97slcl3q8k6czv67rrmnydp96xwda2afsghwnjr",
+      "symbol": "uLP",
+      "name": "IBC/-IBC/-LP",
+      "decimals": 6,
+      "symbolSource": "cw20.token_info",
+      "nameSource": "cw20.token_info",
+      "decimalsSource": "cw20.token_info"
+    }
+  ]
+}
