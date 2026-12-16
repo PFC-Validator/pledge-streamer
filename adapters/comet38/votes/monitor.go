@@ -4,14 +4,12 @@ import (
 	"bytes"
 	"context"
 	"errors"
-
-	shared "github.com/PFC-Validator/pledge-streamer/votes"
 	"net/http"
-
 	"sync"
 	"sync/atomic"
 	"time"
 
+	shared "github.com/PFC-Validator/pledge-streamer/votes"
 	"github.com/cometbft/cometbft/mempool"
 	"github.com/cometbft/cometbft/p2p"
 	rpc "github.com/cometbft/cometbft/rpc/core"
