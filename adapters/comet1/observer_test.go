@@ -7,6 +7,7 @@ import (
 	"net/http/httptest"
 	"net/url"
 	"strconv"
+	"strings"
 	"testing"
 	"time"
 
@@ -122,5 +123,19 @@ func TestPinnedSet(t *testing.T) {
 				t.Fatal(set, err)
 			}
 		})
+	}
+}
+
+func TestBookFiltersAndDeduplicates(t *testing.T) {
+	row := func(ip string, port int) string {
+		return fmt.Sprintf(`{"addr":{"id":"%040x","ip":%q,"port":%d}}`, 42, ip, port)
+	}
+	raw := `{"addrs":[` + strings.Join([]string{row("8.8.8.8", 26656), row("8.8.8.8", 26656), row("127.0.0.1", 26656), row("192.168.0.1", 26656), row("1.1.1.1", 80), "{}"}, ",") + `]}`
+	addrs, err := readBook(strings.NewReader(raw), 26656)
+	if err != nil || len(addrs) != 1 || addrs[0].IP.String() != "8.8.8.8" {
+		t.Fatal(err, addrs)
+	}
+	if _, err = readBook(strings.NewReader(raw[:12]), 26656); err == nil {
+		t.Fatal("partial address book accepted")
 	}
 }

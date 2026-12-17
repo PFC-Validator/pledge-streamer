@@ -28,12 +28,12 @@ type head struct {
 
 type observer struct {
 	*p2p.BaseReactor
-	node                        node
-	slug                        string
-	book                        votes.Book[p2p.ID]
-	tip                         atomic.Pointer[head]
-	queue                       chan sample
-	rejected, verified, dropped atomic.Uint64
+	node                                         node
+	slug                                         string
+	book                                         votes.Book[p2p.ID]
+	tip                                          atomic.Pointer[head]
+	queue                                        chan sample
+	dials, sessions, rejected, verified, dropped atomic.Uint64
 }
 
 func (o *observer) GetChannels() []*p2p.ChannelDescriptor {
@@ -74,6 +74,10 @@ func (o *observer) Receive(e p2p.Envelope) {
 			o.rejected.Add(1)
 			return
 		}
+		// Only the signed canonical vote is retained. Extension payloads
+		// are not part of this observer's attribution or verification contract.
+		v.Extension = nil
+		v.ExtensionSignature = nil
 		select {
 		case o.queue <- sample{v, now, e.Src.ID()}:
 		default:
@@ -183,5 +187,5 @@ func (o *observer) report() {
 		h = t.height
 	}
 	total, fresh, _ := o.book.Coverage(h, "", time.Now())
-	log.Printf("head=%d peers=%d validators=%d fresh=%d verified=%d rejected=%d dropped=%d", h, o.Switch.Peers().Size(), total, fresh, o.verified.Load(), o.rejected.Load(), o.dropped.Load())
+	log.Printf("head=%d peers=%d dials=%d sessions=%d validators=%d fresh=%d verified=%d rejected=%d dropped=%d", h, o.Switch.Peers().Size(), o.dials.Load(), o.sessions.Load(), total, fresh, o.verified.Load(), o.rejected.Load(), o.dropped.Load())
 }

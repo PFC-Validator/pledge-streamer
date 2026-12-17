@@ -23,7 +23,8 @@ import (
 
 func main() {
 	var n node
-	var slug string
+	var slug, book string
+	flag.StringVar(&book, "addrbook", "", "optional read-only Comet address book snapshot")
 	var port, limit int
 	flag.StringVar(&n.chain, "chain", "", "expected chain ID")
 	flag.StringVar(&slug, "slug", "", "network slug")
@@ -34,6 +35,18 @@ func main() {
 	flag.Parse()
 	if n.chain == "" || slug == "" || port < 1 || port > 65535 || limit < 1 || limit > 40 || n.rpc < 1 || n.rpc > 65535 || n.lcd < 0 || n.lcd > 65535 {
 		log.Fatal("invalid network, port or peer count")
+	}
+	if book != "" {
+		f, err := os.Open(book)
+		if err != nil {
+			log.Fatal("unable to open peer address book")
+		}
+		n.seeds, err = readBook(f, port)
+		f.Close()
+		if err != nil {
+			log.Print("invalid peer snapshot, using local net_info")
+		}
+		log.Printf("public P2P candidates from address book=%d", len(n.seeds))
 	}
 	n.client = &http.Client{Timeout: 1500 * time.Millisecond, Transport: &http.Transport{}, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
@@ -109,7 +122,16 @@ func (o *observer) connect(ctx context.Context, port, limit int) {
 				}
 				capacity--
 				retry[a.ID] = now.Add(5 * time.Minute)
-				batch.Go(func() { _ = o.Switch.DialPeerWithAddress(a) })
+				batch.Go(func() {
+					o.dials.Add(1)
+					if err := o.Switch.DialPeerWithAddress(a); err != nil {
+						if o.dials.Load() <= 12 {
+							log.Printf("P2P dial failed (%T)", err)
+						}
+					} else {
+						o.sessions.Add(1)
+					}
+				})
 			}
 			batch.Wait()
 		}

@@ -20,6 +20,7 @@ type node struct {
 	client   *http.Client
 	rpc, lcd int
 	chain    string
+	seeds    []*p2p.NetAddress
 }
 
 func (n node) get(ctx context.Context, port int, path string, out any) error {
@@ -140,7 +141,7 @@ func (r remote) candidate(chain string, port int) *p2p.NetAddress {
 	_, p, err := net.SplitHostPort(strings.TrimPrefix(r.Info.Address, "tcp://"))
 	ip := net.ParseIP(r.IP).To4()
 	a := &p2p.NetAddress{ID: r.Info.ID, IP: ip, Port: uint16(port)}
-	if err != nil || p != strconv.Itoa(port) || r.Info.Network != chain || ip == nil || ip.IsPrivate() || !ip.IsGlobalUnicast() || ip[0] >= 224 || ip[0] == 0 || ip[0] == 100 && ip[1]&192 == 64 || ip[0] == 198 && ip[1]&254 == 18 || a.Valid() != nil || !a.Routable() {
+	if err != nil || p != strconv.Itoa(port) || r.Info.Network != chain || !publicPeer(a, port) {
 		return nil
 	}
 	return a
@@ -151,6 +152,23 @@ func (n node) candidates(ctx context.Context, port int) []*p2p.NetAddress {
 	if n.get(ctx, n.rpc, "/net_info", &r) != nil {
 		return nil
 	}
+	// Some peers limit simultaneous connections from one IP. Prefer
+	// independent candidates over peers already attached to the node.
+	if len(n.seeds) > 0 {
+		attached := map[p2p.ID]bool{}
+		for _, peer := range r.Result.Peers {
+			attached[peer.Info.ID] = true
+		}
+		var independent []*p2p.NetAddress
+		for _, a := range n.seeds {
+			if !attached[a.ID] {
+				independent = append(independent, a)
+			}
+		}
+		if len(independent) > 0 {
+			return independent
+		}
+	}
 	var out []*p2p.NetAddress
 	for _, peer := range r.Result.Peers {
 		if a := peer.candidate(n.chain, port); a != nil {
@@ -158,4 +176,43 @@ func (n node) candidates(ctx context.Context, port int) []*p2p.NetAddress {
 		}
 	}
 	return out
+}
+
+func publicPeer(a *p2p.NetAddress, port int) bool {
+	if a == nil || int(a.Port) != port {
+		return false
+	}
+	ip := a.IP.To4()
+	if ip == nil || ip.IsPrivate() || !ip.IsGlobalUnicast() || ip[0] >= 224 || ip[0] == 0 {
+		return false
+	}
+	if ip[0] == 100 && ip[1]&192 == 64 || ip[0] == 198 && ip[1]&254 == 18 {
+		return false
+	}
+	return a.Routable()
+}
+
+// Read only public endpoint records from a snapshot of Comet's address
+// book. The handshake still verifies peer ID, chain and protocol version.
+func readBook(r io.Reader, port int) ([]*p2p.NetAddress, error) {
+	var book struct {
+		Addrs []struct{ Addr *p2p.NetAddress }
+	}
+	if err := json.NewDecoder(io.LimitReader(r, 16<<20)).Decode(&book); err != nil {
+		return nil, err
+	}
+	seen := map[string]bool{}
+	var out []*p2p.NetAddress
+	for _, rec := range book.Addrs {
+		a := rec.Addr
+		if !publicPeer(a, port) || seen[a.IP.String()] {
+			continue
+		}
+		seen[a.IP.String()] = true
+		out = append(out, a)
+		if len(out) >= 4096 {
+			break
+		}
+	}
+	return out, nil
 }
