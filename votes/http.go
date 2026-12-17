@@ -30,6 +30,16 @@ type Row[P ~string] struct {
 // Write renders the validator set captured alongside the head. Only the
 // request goroutine consults the live peer set, never the consensus hook.
 func (i Index[P]) Write(w http.ResponseWriter, chain, slug string, height int64, next string, syncing bool, names Names, pinned func(string) bool, connected func(P) bool) {
+	i.write(w, chain, slug, height, next, syncing, names, pinned, connected, "embedded", 0)
+}
+
+// WriteObserver reports an independent, receive-only peer set. It cannot
+// route transactions through the node's switch, even for fresh votes.
+func (i Index[P]) WriteObserver(w http.ResponseWriter, chain, slug string, height int64, syncing bool, names Names, peers int) {
+	i.write(w, chain, slug, height, "", syncing, names, nil, nil, "observer", peers)
+}
+
+func (i Index[P]) write(w http.ResponseWriter, chain, slug string, height int64, next string, syncing bool, names Names, pinned func(string) bool, connected func(P) bool, mode string, peers int) {
 	now := time.Now().UTC()
 	rows := []Row[P]{}
 	if i.slots != nil {
@@ -42,7 +52,11 @@ func (i Index[P]) Write(w http.ResponseWriter, chain, slug string, height int64,
 	sort.Slice(rows, func(i, j int) bool { return rows[i].Validator < rows[j].Validator })
 	w.Header().Set("Cache-Control", "no-store")
 	w.Header().Set("Content-Type", "application/json")
-	_ = json.NewEncoder(w).Encode(map[string]any{"mode": "embedded", "chain": chain, "slug": slug, "syncing": syncing, "height": height, "next_proposer": next, "as_of": now, "validators": rows})
+	body := map[string]any{"mode": mode, "chain": chain, "slug": slug, "syncing": syncing, "height": height, "next_proposer": next, "as_of": now, "validators": rows}
+	if mode == "observer" {
+		body["observer_peers"] = peers
+	}
+	_ = json.NewEncoder(w).Encode(body)
 }
 
 // Listen serves the same pod-local, read-only contract across adapters.
