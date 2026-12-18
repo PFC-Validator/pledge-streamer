@@ -239,3 +239,47 @@ func TestProofOnlyIsolation(t *testing.T) {
 		t.Fatal("packet reader resumed from sampled checkpoint")
 	}
 }
+
+func TestCheckpointRetainsPacketResultRoot(t *testing.T) {
+	o, n := sourceFixture(t)
+	r := o.cfg.Routes[0]
+	h := int64(1)
+	snap := ibc.Snapshot{Chain: o.cfg.Chain, Blocks: []ibc.Clock{{Height: 1, Seen: 1}, {Height: 2, Seen: 2}}, Events: []ibc.Event{{Kind: ibc.Send, Height: h, Seen: 1, Src: r.A, Dst: r.B, Sequence: "1"}}}
+	if err := o.observer.Restore(snap, 2); err != nil {
+		t.Fatal(err)
+	}
+	n.block = &core.ResultBlockResults{Height: h, TxsResults: []*abci.ExecTxResult{{Code: 0}}}
+	o.history[2] = &checkedBlock{header: cm.SignedHeader{Header: &cm.Header{Height: 2, LastResultsHash: cm.NewResults(n.block.TxsResults).Hash()}}}
+	if err := o.save(n.tip.SignedHeader); err != nil {
+		t.Fatal(err)
+	}
+	o.history = map[int64]*checkedBlock{}
+	if err := o.restore(); err != nil {
+		t.Fatal(err)
+	}
+	o.status.Height = 3
+	if _, err := o.BlockResults(t.Context(), &h); err != nil {
+		t.Fatal(err)
+	}
+	n.block.TxsResults[0].Code = 4
+	if _, err := o.BlockResults(t.Context(), &h); err == nil {
+		t.Fatal("accepted altered results after restart")
+	}
+}
+
+func TestSettledHintsNeedNoHistoricalPeer(t *testing.T) {
+	o, n := sourceFixture(t)
+	r := o.cfg.Routes[0]
+	for _, kind := range []string{"recv", "ack"} {
+		e := ibc.Event{Kind: ibc.WriteAck, Height: 1, Sequence: "862", Src: r.A, Dst: r.B}
+		if kind == "recv" {
+			e.Kind, e.Src, e.Dst = ibc.Send, r.B, r.A
+			n.kv.Set(host.PacketReceiptKey("transfer", r.A.Channel, 862), []byte{1})
+			n.store.Commit()
+			n.tip.Height = 4
+		}
+		if _, err := Prepare(t.Context(), n, nil, r.A, r.B, Job{Kind: kind, Hint: e}, "test"); err != ErrDone {
+			t.Fatalf("%s: %v", kind, err)
+		}
+	}
+}

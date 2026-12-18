@@ -109,8 +109,13 @@ type onlyStatus struct {
 	Unproven    int64     `json:"unproven_hints"`
 	Broadcast   bool      `json:"broadcast"`
 }
+type resultAnchor struct {
+	Height int64
+	Hash   cbytes.HexBytes
+}
 type checkpointOnly struct {
-	ProofOnly bool `json:"proof_only,omitempty"`
+	Results   []resultAnchor `json:"results,omitempty"`
+	ProofOnly bool           `json:"proof_only,omitempty"`
 	Chain     string
 	Pin       string
 	Header    cm.SignedHeader
@@ -131,6 +136,7 @@ type onlyReader struct {
 	status  onlyStatus
 	active  int
 	history map[int64]*checkedBlock
+	anchors map[int64]cbytes.HexBytes
 }
 
 func (o *onlyReader) ready() bool {
@@ -163,12 +169,42 @@ func (o *onlyReader) restore() error {
 			return e
 		}
 	}
+	if len(x.Results) > ibc.MaxEvents {
+		return errors.New("too many result anchors")
+	}
+	o.anchors = make(map[int64]cbytes.HexBytes)
+	for _, a := range x.Results {
+		if a.Height < 1 || a.Height >= x.Header.Height || len(a.Hash) != 32 || o.anchors[a.Height] != nil {
+			return errors.New("invalid result anchor")
+		}
+		o.anchors[a.Height] = a.Hash
+	}
+	o.history[x.Header.Height] = &checkedBlock{header: x.Header}
 	o.last = &checkedBlock{header: x.Header}
 	return nil
 }
 func (o *onlyReader) save(h cm.SignedHeader) error {
 	cfg := o.cfg.IBCOnly
-	b, e := cjson.Marshal(checkpointOnly{cfg.ProofOnly, o.cfg.Chain, cfg.Hash, h, o.observer.Snapshot()})
+	// Retain the verified H+1 results root for each observed packet height.
+	// Full headers and validator sets stay in the live ring only.
+	x := checkpointOnly{ProofOnly: cfg.ProofOnly, Chain: o.cfg.Chain, Pin: cfg.Hash, Header: h, Snapshot: o.observer.Snapshot()}
+	seen := make(map[int64]bool)
+	for _, ev := range x.Snapshot.Events {
+		if seen[ev.Height] {
+			continue
+		}
+		seen[ev.Height] = true
+		hash := o.anchors[ev.Height]
+		if ev.Height == h.Height-1 {
+			hash = h.LastResultsHash
+		} else if b := o.history[ev.Height+1]; b != nil {
+			hash = b.header.LastResultsHash
+		}
+		if len(hash) == 32 {
+			x.Results = append(x.Results, resultAnchor{ev.Height, hash})
+		}
+	}
+	b, e := cjson.Marshal(x)
 	if e != nil {
 		return e
 	}
@@ -440,7 +476,10 @@ func (o *onlyReader) step(ctx context.Context, index int, block blockHint) error
 }
 
 func checkResults(res *core.ResultBlockResults, tip cm.SignedHeader) error {
-	if res == nil || res.Height != tip.Height-1 {
+	return checkResultRoot(res, tip.Height-1, tip.LastResultsHash)
+}
+func checkResultRoot(res *core.ResultBlockResults, height int64, hash []byte) error {
+	if res == nil || res.Height != height {
 		return errors.New("wrong result height")
 	}
 	for _, tx := range res.TxsResults {
@@ -448,7 +487,7 @@ func checkResults(res *core.ResultBlockResults, tip cm.SignedHeader) error {
 			return errors.New("missing tx result")
 		}
 	}
-	if !bytes.Equal(cm.NewResults(res.TxsResults).Hash(), tip.LastResultsHash) {
+	if !bytes.Equal(cm.NewResults(res.TxsResults).Hash(), hash) {
 		return errors.New("transaction results hash mismatch")
 	}
 	return nil
@@ -497,14 +536,38 @@ func (o *onlyReader) BlockResults(ctx context.Context, h *int64) (*core.ResultBl
 	}
 	next := *h + 1
 	b, n, e := o.lookup(&next)
-	if e != nil {
-		return nil, e
+	var hash []byte
+	if e == nil {
+		hash = b.header.LastResultsHash
+	} else {
+		tip, active, err := o.lookup(nil)
+		if err != nil || *h < 1 || *h >= tip.header.Height || tip.header.Height-*h > ibc.MaxBlocks {
+			return nil, e
+		}
+		n = active
+		hash = o.anchors[*h]
+		if len(hash) != 32 {
+			// Legacy checkpoints lack roots. Reverify the exact header from the configured pin.
+			if next <= o.cfg.IBCOnly.Height {
+				return nil, e
+			}
+			now := time.Now()
+			pin, err := o.checked(ctx, n, &o.cfg.IBCOnly.Height, nil, now)
+			if err != nil {
+				return nil, err
+			}
+			historical, err := o.checked(ctx, n, &next, pin, now)
+			if err != nil {
+				return nil, err
+			}
+			hash = historical.header.LastResultsHash
+		}
 	}
 	r, e := n.BlockResults(ctx, h)
 	if e != nil {
 		return nil, e
 	}
-	return r, checkResults(r, b.header)
+	return r, checkResultRoot(r, *h, hash)
 }
 func (o *onlyReader) ABCIQueryWithOptions(ctx context.Context, path string, key cbytes.HexBytes, opts rpc.ABCIQueryOptions) (*core.ResultABCIQuery, error) {
 	next := opts.Height + 1
