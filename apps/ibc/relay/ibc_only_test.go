@@ -85,7 +85,7 @@ func (s tamperStore) ABCIQueryWithOptions(ctx context.Context, p string, key cmb
 }
 func TestOnlyCheckedStore(t *testing.T) {
 	o, n := sourceFixture(t)
-	s := checkedStore{n, n.tip.SignedHeader}
+	s := checkedStore{nil, n, n.tip.SignedHeader}
 	r := o.cfg.Routes[0]
 	if _, e := checkPath(t.Context(), s, r.A, r.B, 2); e != nil {
 		t.Fatal(e)
@@ -190,7 +190,7 @@ func TestAwaitChannel(t *testing.T) {
 			n.kv.Set([]byte(channel.KeyNextChannelSequence), v)
 		}
 		n.seal(t, cfg.Chain, time.Now().UTC())
-		seq, e := verifiedSequence(t.Context(), checkedStore{n, n.tip.SignedHeader})
+		seq, e := verifiedSequence(t.Context(), checkedStore{nil, n, n.tip.SignedHeader})
 		if len(v) != 8 {
 			if e == nil {
 				t.Fatal("accepted invalid counter")
@@ -204,7 +204,7 @@ func TestAwaitChannel(t *testing.T) {
 		if !r.ready() {
 			t.Fatal("valid counter proof")
 		}
-		if _, e := verifiedSequence(t.Context(), checkedStore{tamperStore{n}, n.tip.SignedHeader}); e == nil {
+		if _, e := verifiedSequence(t.Context(), checkedStore{nil, tamperStore{n}, n.tip.SignedHeader}); e == nil {
 			t.Fatal("accepted tampered counter")
 		}
 	}
@@ -281,5 +281,46 @@ func TestSettledHintsNeedNoHistoricalPeer(t *testing.T) {
 		if _, err := Prepare(t.Context(), n, nil, r.A, r.B, Job{Kind: kind, Hint: e}, "test"); err != ErrDone {
 			t.Fatalf("%s: %v", kind, err)
 		}
+	}
+}
+
+func TestPublishedReadsSurviveProviderFailure(t *testing.T) {
+	o, n := sourceFixture(t)
+	tip := n.tip.SignedHeader
+	h := tip.Height - 1
+	r := &core.ResultBlockResults{Height: h, TxsResults: []*abci.ExecTxResult{{Code: 0}}}
+	tip.LastResultsHash = cm.NewResults(r.TxsResults).Hash()
+	if err := checkResults(r, tip); err != nil {
+		t.Fatal(err)
+	}
+	c := &recentReads{results: r}
+	k := host.ChannelKey("transfer", o.cfg.Routes[0].A.Channel)
+	if _, e := read(t.Context(), checkedStore{c, n, tip}, k, h); e != nil {
+		t.Fatal(e)
+	}
+	o.history[tip.Height] = &checkedBlock{header: tip}
+	o.publish(ibc.Snapshot{Chain: o.cfg.Chain, Blocks: []ibc.Clock{{Height: h}}}, tip.Height, c)
+	o.status = onlyStatus{Height: tip.Height, Time: time.Now(), Paths: 1, ProofHeight: h}
+	o.sources[0] = tamperStore{n}
+	if _, e := read(t.Context(), o, k, h); e != nil {
+		t.Fatal(e)
+	}
+	if _, e := read(t.Context(), o, k, h-1); e == nil {
+		t.Fatal("cross height hit")
+	}
+	if got, e := o.BlockResults(t.Context(), &h); e != nil || got != r {
+		t.Fatal("reread published results", e)
+	}
+	snap, e := o.snapshot(t.Context())
+	if e != nil || len(snap.Blocks) != 1 || snap.Blocks[0].Height != h {
+		t.Fatal(e)
+	}
+	snap.Blocks[0].Height++
+	if o.published.Blocks[0].Height != h {
+		t.Fatal("snapshot not isolated")
+	}
+	o.publish(ibc.Snapshot{}, tip.Height+6, &recentReads{})
+	if o.reads(tip.Height) != nil {
+		t.Fatal("old cache retained")
 	}
 }

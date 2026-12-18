@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log/slog"
 	"net"
 	"net/http"
 	"net/url"
@@ -180,6 +181,13 @@ func readOnlyHandler(node Source, snapshot func(context.Context) (ibc.Snapshot, 
 			return
 		}
 		if err != nil {
+			if ctx.Err() == nil {
+				var h int64
+				if p.Height != nil {
+					h = *p.Height
+				}
+				slog.Warn("relay read unavailable", "method", req.Method, "height", h, "prove", p.Prove, "error", err)
+			}
 			http.Error(w, "query unavailable", 502)
 			return
 		}

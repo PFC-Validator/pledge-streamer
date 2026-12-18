@@ -126,10 +126,12 @@ type checkedBlock struct {
 	validators *cm.ValidatorSet
 }
 type onlyReader struct {
-	cfg      Config
-	sources  []Source
-	observer *ibc.Observer
-	onCommit func(ibc.Snapshot)
+	published ibc.Snapshot
+	recent    map[int64]*recentReads
+	cfg       Config
+	sources   []Source
+	observer  *ibc.Observer
+	onCommit  func(ibc.Snapshot)
 	// Only the sync loop mutates the trust chain. Published headers are immutable.
 	last    *checkedBlock
 	mu      sync.RWMutex
@@ -148,7 +150,12 @@ func (o *onlyReader) snapshot(context.Context) (ibc.Snapshot, error) {
 	if o.cfg.IBCOnly.ProofOnly || !o.ready() {
 		return ibc.Snapshot{}, errors.New("verified source not ready")
 	}
-	return o.observer.Snapshot(), nil
+	o.mu.RLock()
+	defer o.mu.RUnlock()
+	snap := o.published
+	snap.Blocks = append([]ibc.Clock{}, snap.Blocks...)
+	snap.Events = append([]ibc.Event{}, snap.Events...)
+	return snap, nil
 }
 
 func (o *onlyReader) restore() error {
@@ -288,11 +295,12 @@ func (o *onlyReader) checked(ctx context.Context, n Source, h *int64, prev *chec
 // Always request the actual proof, including for channel and connection
 // metadata that a full node would normally read from its own store.
 type checkedStore struct {
+	recent *recentReads
 	source Source
 	header cm.SignedHeader
 }
 
-func (s checkedStore) ABCIQueryWithOptions(ctx context.Context, path string, key cbytes.HexBytes, opts rpc.ABCIQueryOptions) (*core.ResultABCIQuery, error) {
+func (s checkedStore) verified(ctx context.Context, path string, key cbytes.HexBytes, opts rpc.ABCIQueryOptions) (*core.ResultABCIQuery, error) {
 	if path != "/store/ibc/key" || len(key) == 0 || opts.Height != s.header.Height-1 || opts.Height < 2 {
 		return nil, errors.New("unverified query height or path")
 	}
@@ -386,7 +394,8 @@ func (o *onlyReader) step(ctx context.Context, index int, block blockHint) error
 	if matched && !bytes.Equal(block.block.Hash(), tip.header.Header.Hash()) {
 		return errors.New("P2P block differs from verified header")
 	}
-	s := checkedStore{n, tip.header}
+	cache := &recentReads{}
+	s := checkedStore{cache, n, tip.header}
 	h := tip.header.Height - 1
 	status := o.state()
 	if status.Provider != o.cfg.IBCOnly.Providers[index] || status.ProofHeight == 0 || h-status.ProofHeight >= 10 {
@@ -411,7 +420,7 @@ func (o *onlyReader) step(ctx context.Context, index int, block blockHint) error
 	var ok, bad int64
 	status.ProofOnly = o.cfg.IBCOnly.ProofOnly
 	if !status.ProofOnly {
-		res, e := n.BlockResults(ctx, &h)
+		res, e := resultRead(ctx, n, h)
 		if e != nil {
 			return fmt.Errorf("results: %w", e)
 		}
@@ -421,6 +430,9 @@ func (o *onlyReader) step(ctx context.Context, index int, block blockHint) error
 		raw, e := cjson.Marshal(res)
 		if e != nil {
 			return e
+		}
+		if len(raw) <= 2<<20 {
+			cache.results = res
 		}
 		o.observer.Observe(o.cfg.Chain, h, "rpc", tip.header.Time, raw)
 		snap := o.observer.Snapshot()
@@ -448,6 +460,9 @@ func (o *onlyReader) step(ctx context.Context, index int, block blockHint) error
 	status.Unproven += bad
 	o.last = tip
 	o.mu.Lock()
+	if !status.ProofOnly {
+		o.publish(o.observer.Snapshot(), tip.header.Height, cache)
+	}
 	o.status = status
 	o.active = index
 	o.history[status.Height] = tip
@@ -539,6 +554,9 @@ func (o *onlyReader) BlockResults(ctx context.Context, h *int64) (*core.ResultBl
 	var hash []byte
 	if e == nil {
 		hash = b.header.LastResultsHash
+		if c := o.reads(next); c != nil && c.results != nil {
+			return c.results, nil
+		}
 	} else {
 		tip, active, err := o.lookup(nil)
 		if err != nil || *h < 1 || *h >= tip.header.Height || tip.header.Height-*h > ibc.MaxBlocks {
@@ -563,7 +581,7 @@ func (o *onlyReader) BlockResults(ctx context.Context, h *int64) (*core.ResultBl
 			hash = historical.header.LastResultsHash
 		}
 	}
-	r, e := n.BlockResults(ctx, h)
+	r, e := resultRead(ctx, n, *h)
 	if e != nil {
 		return nil, e
 	}
@@ -575,7 +593,7 @@ func (o *onlyReader) ABCIQueryWithOptions(ctx context.Context, path string, key 
 	if e != nil {
 		return nil, e
 	}
-	return (checkedStore{n, b.header}).ABCIQueryWithOptions(ctx, path, key, opts)
+	return (checkedStore{o.reads(next), n, b.header}).ABCIQueryWithOptions(ctx, path, key, opts)
 }
 
 func (o *onlyReader) loop(ctx context.Context, blocks <-chan blockHint) error {
