@@ -111,6 +111,9 @@ func (w *worker) probe(ctx context.Context) error {
 		if err != nil {
 			slog.Warn("relay preflight deferred", "chain", w.cfg.Chain, "error", err)
 			delay = 45 * time.Second
+			if errors.Is(err, errReaderStarting) {
+				delay = 5 * time.Second
+			}
 		}
 		select {
 		case <-ctx.Done():
@@ -119,7 +122,15 @@ func (w *worker) probe(ctx context.Context) error {
 		}
 	}
 }
+
+var errReaderStarting = errors.New("waiting for fresh reader observations")
+
 func (w *worker) checkPaths(ctx context.Context) error {
+	// The RPC listener can be reachable before its first verified head.
+	// Use the same freshness gate as the packet loop on both ends.
+	if _, err := w.local.snapshot(ctx); err != nil {
+		return errors.Join(errReaderStarting, err)
+	}
 	status, err := w.execution.Status(ctx)
 	if err != nil {
 		return err
@@ -132,6 +143,9 @@ func (w *worker) checkPaths(ctx context.Context) error {
 		return err
 	}
 	for id, peer := range w.peers {
+		if _, err := peer.snapshot(ctx); err != nil {
+			return errors.Join(errReaderStarting, err)
+		}
 		remote, _, err := head(ctx, peer, id)
 		if err != nil {
 			return err
