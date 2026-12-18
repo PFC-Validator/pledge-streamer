@@ -12,6 +12,7 @@ import (
 	"net/http"
 	"net/url"
 	"os"
+	"strconv"
 	"time"
 
 	"github.com/PFC-Validator/pledge-streamer/apps/ibc"
@@ -123,7 +124,16 @@ func peerHandler(node Source, snapshot func(context.Context) (ibc.Snapshot, erro
 func readOnlyHandler(node Source, snapshot func(context.Context) (ibc.Snapshot, error), local bool) http.Handler {
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /ibc/observations", func(w http.ResponseWriter, r *http.Request) {
-		s, err := snapshot(r.Context())
+		ctx := r.Context()
+		if raw := r.URL.Query().Get("after"); raw != "" && !local {
+			h, err := strconv.ParseInt(raw, 10, 64)
+			if err != nil || h < 1 {
+				http.Error(w, "bad cursor", 400)
+				return
+			}
+			ctx = context.WithValue(ctx, afterHeight{}, h)
+		}
+		s, err := snapshot(ctx)
 		if err != nil {
 			http.Error(w, "feed unavailable", 503)
 			return

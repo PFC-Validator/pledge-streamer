@@ -238,3 +238,21 @@ func TestFirstUsePublicKey(t *testing.T) {
 		}
 	}
 }
+
+func TestOnePassUnsignedProbe(t *testing.T) {
+	for _, chain := range []string{"phoenix-1", "secret-4"} {
+		f := newFixture(t, chain)
+		got, e := Probe(t.Context(), f, f.cfg, f.msgs, 250000)
+		if e != nil || got.Fee != "6250"+networks[chain].denom || got.GasUsed != 100001 || f.simulations != 1 || f.broadcasts != 0 || got.Broadcast {
+			t.Fatalf("%+v %v", got, e)
+		}
+		f.cfg.Broadcast = true
+		if _, e := Probe(t.Context(), f, f.cfg, f.msgs, 250000); e == nil {
+			t.Fatal("live probe")
+		}
+		f.cfg.Broadcast = false
+		if _, e := Probe(t.Context(), f, f.cfg, f.msgs, 500000); e == nil || f.simulations != 1 {
+			t.Fatal("fee cap missed")
+		}
+	}
+}

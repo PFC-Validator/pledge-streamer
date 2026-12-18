@@ -11,12 +11,15 @@ import (
 	"time"
 
 	"github.com/PFC-Validator/pledge-streamer/apps/ibc"
+	"github.com/PFC-Validator/pledge-streamer/apps/ibc/relay/light"
 	"github.com/PFC-Validator/pledge-streamer/apps/ibc/relay/tx"
 	"github.com/cosmos/cosmos-sdk/types/bech32"
 	"golang.org/x/sync/errgroup"
+	"path/filepath"
 )
 
 type Config struct {
+	Race         *RaceConfig       `json:"race,omitempty"`
 	ExecutionRPC string            `json:"execution_rpc,omitempty"`
 	IBCOnly      *IBCOnly          `json:"ibc_only,omitempty"`
 	Profile      string            `json:"profile,omitempty"`
@@ -33,6 +36,9 @@ type Config struct {
 }
 
 func (c Config) validate(live bool) (string, error) {
+	if c.Race != nil && (live || c.Standby || c.IBCOnly != nil || c.Profile != "" || c.Tx == nil || c.Tx.Broadcast || c.Tx.Signer != "" || c.Race.Gas == 0 || c.Race.Gas > c.Tx.MaxGas || !filepath.IsAbs(c.Race.File) || len(c.Routes) != 1 || c.Routes[0].A.Chain != c.Chain || len(c.Peers) != 1 || c.Peers[c.Routes[0].B.Chain] == "") {
+		return "", errors.New("race tracking requires one oriented unsigned simulation pair")
+	}
 	if c.ExecutionRPC != "" && (c.Chain != "secret-4" || c.IBCOnly != nil || c.Standby || c.Profile != "" || !validEndpoint(c.ExecutionRPC, false)) {
 		return "", errors.New("external execution requires a separate Secret worker and explicit HTTPS endpoint")
 	}
@@ -77,13 +83,14 @@ func (c Config) validate(live bool) (string, error) {
 }
 
 type worker struct {
-	cfg       Config
-	signer    string
-	local     *endpoint
-	target    Source
-	execution executionNode
-	peers     map[string]*endpoint
-	ledger    *ledger
+	validators light.ValidatorCache
+	cfg        Config
+	signer     string
+	local      *endpoint
+	target     Source
+	execution  executionNode
+	peers      map[string]*endpoint
+	ledger     *ledger
 }
 
 func Run(ctx context.Context, c Config, live bool) error {
@@ -128,7 +135,12 @@ func Run(ctx context.Context, c Config, live bool) error {
 		}
 		defer w.ledger.lock.Close()
 	}
-	srv := &http.Server{Addr: c.Mesh.Listen, TLSConfig: tlsConf, Handler: peerHandler(n, n.snapshot), ReadHeaderTimeout: 3 * time.Second, ReadTimeout: 5 * time.Second, WriteTimeout: 10 * time.Second, IdleTimeout: 30 * time.Second, MaxHeaderBytes: 16384}
+	hub := &feedHub{changed: make(chan struct{})}
+	feed := n.snapshot
+	if c.Race != nil {
+		feed = hub.get
+	}
+	srv := &http.Server{Addr: c.Mesh.Listen, TLSConfig: tlsConf, Handler: peerHandler(n, feed), ReadHeaderTimeout: 3 * time.Second, ReadTimeout: 5 * time.Second, WriteTimeout: 10 * time.Second, IdleTimeout: 30 * time.Second, MaxHeaderBytes: 16384}
 	g, run := errgroup.WithContext(ctx)
 	g.Go(func() error {
 		err := srv.ListenAndServeTLS("", "")
@@ -138,7 +150,11 @@ func Run(ctx context.Context, c Config, live bool) error {
 		return err
 	})
 	g.Go(func() error { <-run.Done(); return srv.Close() })
-	g.Go(func() error { return w.loop(run) })
+	if c.Race != nil {
+		g.Go(func() error { return w.runRaces(run, hub) })
+	} else {
+		g.Go(func() error { return w.loop(run) })
+	}
 	if c.Tx != nil && !live {
 		g.Go(func() error { return w.probe(run) })
 	}

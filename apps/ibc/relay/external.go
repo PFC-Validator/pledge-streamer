@@ -162,7 +162,7 @@ func (w *worker) checkPaths(ctx context.Context) error {
 			if conn.ClientId != other.Counterparty.ClientId || conn.Counterparty.ClientId != other.ClientId {
 				return errors.New("mismatched channel clients")
 			}
-			updates, _, err := light.Update(ctx, peer, w.target, id, w.cfg.Chain, conn.ClientId, remote, w.signer)
+			updates, _, err := light.Update(w.validators.Context(ctx), peer, w.target, id, w.cfg.Chain, conn.ClientId, remote, w.signer)
 			if err != nil {
 				return err
 			}

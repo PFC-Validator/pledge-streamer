@@ -4,6 +4,7 @@ package relay
 
 import (
 	"context"
+	"github.com/PFC-Validator/pledge-streamer/apps/ibc/relay/tx"
 	"testing"
 	"time"
 
@@ -100,7 +101,14 @@ func TestStreamerRoundTrip(t *testing.T) {
 		job := todo[0]
 		require.Equal(t, kind, job.Kind)
 		require.Equal(t, event, job.Hint.Kind)
-		msgs, err := Prepare(t.Context(), local, remoteFixture(t, peer, there.Chain), here, there, job, local.SenderAccount.GetAddress().String())
+		endpointPeer := remoteFixture(t, peer, there.Chain)
+		w := worker{cfg: Config{Tx: &tx.Config{}, Race: &RaceConfig{Gas: 1200000}}, target: local, execution: &simExecution{simSource: local}, peers: map[string]*endpoint{there.Chain: endpointPeer}, signer: local.SenderAccount.GetAddress().String()}
+		row := newRow(job)
+		var msgs []sdk.Msg
+		err := w.measure(t.Context(), ibc.Route{A: here, B: there}, job, &row, func(_ context.Context, _ tx.RPC, _ tx.Config, built []sdk.Msg, _ uint64) (tx.Result, error) {
+			msgs = built
+			return tx.Result{}, nil
+		})
 		require.NoError(t, err)
 		require.IsType(t, &cl.MsgUpdateClient{}, msgs[0])
 		if kind == "recv" {
@@ -116,4 +124,22 @@ func TestStreamerRoundTrip(t *testing.T) {
 	require.Equal(t, coin.Amount, b.GetSimApp().BankKeeper.GetBalance(b.GetContext(), receiver, denom).Amount)
 	relay(a, b, src, dst, "ack", ibc.WriteAck)
 	require.Empty(t, commitment())
+}
+
+// The rehearsal sends the prepared messages directly to the in-memory app.
+// Speculative transaction metadata calls must never reach a live RPC.
+type simExecution struct {
+	*simSource
+	txFallback
+}
+type txFallback struct{ tx.RPC }
+
+func (s *simExecution) Status(context.Context) (*core.ResultStatus, error) {
+	return &core.ResultStatus{}, nil
+}
+func (s *simExecution) Block(context.Context, *int64) (*core.ResultBlock, error) {
+	panic("unexpected block query")
+}
+func (s *simExecution) ABCIQueryWithOptions(context.Context, string, cb.HexBytes, rpc.ABCIQueryOptions) (*core.ResultABCIQuery, error) {
+	return &core.ResultABCIQuery{}, nil
 }
