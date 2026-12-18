@@ -324,3 +324,9 @@ func TestPublishedReadsSurviveProviderFailure(t *testing.T) {
 		t.Fatal("old cache retained")
 	}
 }
+
+func TestPacketPollWithoutHints(t *testing.T) {
+	if packetPollDelay(6*time.Second, false) != time.Second || packetPollDelay(12*time.Second, false) != 200*time.Millisecond || packetPollDelay(7*time.Second, true) != 500*time.Millisecond {
+		t.Fatal("missing packet poll or backoff")
+	}
+}

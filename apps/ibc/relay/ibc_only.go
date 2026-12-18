@@ -596,6 +596,18 @@ func (o *onlyReader) ABCIQueryWithOptions(ctx context.Context, path string, key 
 	return (checkedStore{o.reads(next), n, b.header}).ABCIQueryWithOptions(ctx, path, key, opts)
 }
 
+// Keep the packet cursor close to the tip when block hints disappear.
+// A caught-up reader only polls commit. Results still require H+1.
+func packetPollDelay(age time.Duration, waiting bool) time.Duration {
+	if waiting {
+		return 500 * time.Millisecond
+	}
+	if age > 10*time.Second {
+		return 200 * time.Millisecond
+	}
+	return time.Second
+}
+
 func (o *onlyReader) loop(ctx context.Context, blocks <-chan blockHint) error {
 	timer := time.NewTimer(0)
 	defer timer.Stop()
@@ -652,6 +664,9 @@ func (o *onlyReader) loop(ctx context.Context, blocks <-chan blockHint) error {
 			if time.Since(o.last.header.Time) > 25*time.Second || hint.block != nil && hint.block.Height > o.last.header.Height {
 				delay = 200 * time.Millisecond
 			}
+		}
+		if (success || waiting) && !o.cfg.IBCOnly.ProofOnly && o.last != nil && o.onCommit == nil {
+			delay = min(delay, packetPollDelay(time.Since(o.last.header.Time), waiting))
 		}
 		if !success && !waiting && o.onCommit != nil {
 			select {
