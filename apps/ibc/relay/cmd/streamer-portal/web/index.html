@@ -1,0 +1,40 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <meta name="color-scheme" content="dark" />
+    <title>Streamer · IBC Portal</title>
+    <link rel="icon" href="/mark.svg" />
+    <link rel="stylesheet" href="/portal.css" />
+    <script type="module" src="/app.js"></script>
+  </head>
+  <body>
+    <a class="skip" href="#main">Skip to dashboard</a>
+    <header>
+      <div class="wrap bar">
+        <a href="#overview" class="brand"
+          ><img src="/mark.svg" width="29" height="29" alt="" />Streamer <span>IBC</span></a
+        >
+        <nav aria-label="Portal">
+          <a href="#overview">Overview</a><a href="#leaderboard">Leaderboard</a
+          ><a href="#packets">Packets</a><a href="#transfer">Transfer</a
+          ><a href="#fund">Fund relayers</a>
+        </nav>
+        <button id="connect" class="primary" data-action="wallet">Connect wallet</button>
+      </div>
+    </header>
+    <main class="wrap" id="main" tabindex="-1">
+      <div id="top"></div>
+      <div id="notice" role="status"></div>
+      <div id="view"><p class="blank">Reading packet observations…</p></div>
+    </main>
+    <footer class="wrap">
+      <span>Streamer IBC <span class="dim"> / </span> ICS-20</span
+      ><button data-action="method">How latency is measured</button><a href="/metrics">Prometheus ↗</a
+      ><button data-action="feeds">Reader status</button>
+    </footer>
+    <dialog id="dialog" aria-labelledby="dialog-title"><div id="sheet"></div></dialog>
+    <div role="status" id="toast" hidden></div>
+  </body>
+</html>

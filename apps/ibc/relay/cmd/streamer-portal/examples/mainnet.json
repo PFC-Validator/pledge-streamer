@@ -1,0 +1,188 @@
+{
+  "environment": "mainnet",
+  "history": "/history/observations.json",
+  "chains": [
+    {
+      "id": "phoenix-1",
+      "name": "Phoenix",
+      "symbol": "LUNA",
+      "prefix": "terra",
+      "denom": "uluna",
+      "decimals": 6,
+      "gasPrice": "0.015",
+      "maxFee": "90000",
+      "rest": "https://terra-rest.publicnode.com"
+    },
+    {
+      "id": "osmosis-1",
+      "name": "Osmosis",
+      "symbol": "OSMO",
+      "prefix": "osmo",
+      "denom": "uosmo",
+      "decimals": 6,
+      "gasPrice": "0.03",
+      "maxFee": "150000",
+      "rest": "https://osmosis-rest.publicnode.com"
+    },
+    {
+      "id": "injective-1",
+      "name": "Injective",
+      "symbol": "INJ",
+      "prefix": "inj",
+      "denom": "inj",
+      "decimals": 18,
+      "gasPrice": "160000000",
+      "maxFee": "800000000000000",
+      "rest": "https://sentry.lcd.injective.network"
+    },
+    {
+      "id": "secret-4",
+      "name": "Secret",
+      "symbol": "SCRT",
+      "prefix": "secret",
+      "denom": "uscrt",
+      "decimals": 6,
+      "gasPrice": "0.1",
+      "maxFee": "500000",
+      "rest": "https://rest.lavenderfive.com:443/secretnetwork"
+    }
+  ],
+  "routes": [
+    {
+      "a": {
+        "chain": "phoenix-1",
+        "channel": "channel-1"
+      },
+      "b": {
+        "chain": "osmosis-1",
+        "channel": "channel-251"
+      }
+    },
+    {
+      "a": {
+        "chain": "phoenix-1",
+        "channel": "channel-255"
+      },
+      "b": {
+        "chain": "injective-1",
+        "channel": "channel-151"
+      }
+    },
+    {
+      "a": {
+        "chain": "osmosis-1",
+        "channel": "channel-122"
+      },
+      "b": {
+        "chain": "injective-1",
+        "channel": "channel-8"
+      }
+    },
+    {
+      "a": {
+        "chain": "secret-4",
+        "channel": "channel-16"
+      },
+      "b": {
+        "chain": "phoenix-1",
+        "channel": "channel-3"
+      }
+    },
+    {
+      "a": {
+        "chain": "secret-4",
+        "channel": "channel-1"
+      },
+      "b": {
+        "chain": "osmosis-1",
+        "channel": "channel-88"
+      }
+    },
+    {
+      "a": {
+        "chain": "secret-4",
+        "channel": "channel-23"
+      },
+      "b": {
+        "chain": "injective-1",
+        "channel": "channel-88"
+      }
+    }
+  ],
+  "feeds": [
+    {
+      "chain": "phoenix-1",
+      "slug": "phoenix-1",
+      "name": "Phoenix",
+      "mode": "observer",
+      "tls": "/client/phoenix-1",
+      "observations": "https://reader-phoenix-1:8910/ibc/observations",
+      "races": [
+        "https://reader-phoenix-1:8910/races/8873",
+        "https://reader-phoenix-1:8910/races/8883"
+      ]
+    },
+    {
+      "chain": "osmosis-1",
+      "slug": "osmosis-1",
+      "name": "Osmosis",
+      "mode": "observer",
+      "tls": "/client/osmosis-1",
+      "observations": "https://reader-osmosis-1:8910/ibc/observations",
+      "races": [
+        "https://reader-osmosis-1:8910/races/8883",
+        "https://reader-osmosis-1:8910/races/8893",
+        "https://reader-osmosis-1:8910/races/8903"
+      ]
+    },
+    {
+      "chain": "injective-1",
+      "slug": "injective-1",
+      "name": "Injective",
+      "mode": "observer",
+      "tls": "/client/injective-1",
+      "observations": "https://reader-injective-1:8910/ibc/observations",
+      "races": [
+        "https://reader-injective-1:8910/races/8903"
+      ]
+    },
+    {
+      "chain": "secret-4",
+      "slug": "secret-4",
+      "name": "Secret",
+      "mode": "ibc-only",
+      "tls": "/client/secret-4",
+      "observations": "https://reader-secret-4:8910/ibc/observations",
+      "races": [
+        "https://reader-secret-4:8910/races/8873",
+        "https://reader-secret-4:8910/races/8893"
+      ]
+    }
+  ],
+  "recovery": {
+    "phoenix-1": {
+      "rpc": "https://reader-phoenix-1:8910",
+      "prefix": "terra",
+      "tls": "/client/phoenix-1",
+      "previous": false
+    },
+    "osmosis-1": {
+      "rpc": "https://reader-osmosis-1:8910",
+      "prefix": "osmo",
+      "tls": "/client/osmosis-1",
+      "previous": false
+    },
+    "injective-1": {
+      "rpc": "https://reader-injective-1:8910",
+      "prefix": "inj",
+      "tls": "/client/injective-1",
+      "previous": false
+    },
+    "secret-4": {
+      "rpc": "https://reader-secret-4:8910",
+      "prefix": "secret",
+      "tls": "/client/secret-4",
+      "previous": true
+    }
+  }
+}

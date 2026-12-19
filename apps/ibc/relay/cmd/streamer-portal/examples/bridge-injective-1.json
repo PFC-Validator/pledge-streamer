@@ -1,0 +1,11 @@
+{
+  "bridge": {
+    "chain": "injective-1",
+    "rpc": "http://127.0.0.1:26657",
+    "observer": "http://127.0.0.1:8791",
+    "tls": "/identity",
+    "races": [
+      8903
+    ]
+  }
+}

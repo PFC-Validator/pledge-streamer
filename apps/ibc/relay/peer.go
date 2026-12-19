@@ -78,7 +78,7 @@ func connect(chain, rpcURL, feed string, conf *tls.Config) (*endpoint, error) {
 	}
 	return &endpoint{node, client, feed + "/ibc/observations", chain}, nil
 }
-func (n *endpoint) snapshot(ctx context.Context) (ibc.Snapshot, error) {
+func (n *endpoint) readSnapshot(ctx context.Context) (ibc.Snapshot, error) {
 	var s ibc.Snapshot
 	req, err := http.NewRequestWithContext(ctx, "GET", n.feed, nil)
 	if err != nil {
@@ -93,13 +93,8 @@ func (n *endpoint) snapshot(ctx context.Context) (ibc.Snapshot, error) {
 		return s, fmt.Errorf("observer HTTP %d", res.StatusCode)
 	}
 	buf, err := io.ReadAll(io.LimitReader(res.Body, 1<<20))
-	if err != nil || len(buf) >= 1<<20 || json.Unmarshal(buf, &s) != nil || s.Chain != n.chain || len(s.Blocks) == 0 || len(s.Blocks) > ibc.MaxBlocks || len(s.Events) > ibc.MaxEvents {
+	if err != nil || len(buf) >= 1<<20 || json.Unmarshal(buf, &s) != nil || s.Chain != n.chain || len(s.Blocks) > ibc.MaxBlocks || len(s.Events) > ibc.MaxEvents {
 		return s, errors.New("invalid or empty observer feed")
-	}
-	last := s.Blocks[len(s.Blocks)-1]
-	age := time.Since(time.UnixMilli(last.Seen))
-	if last.Height < 1 || age > 30*time.Second || age < -2*time.Second {
-		return s, errors.New("stale observation clock")
 	}
 	times := map[int64]int64{}
 	for _, b := range s.Blocks {
@@ -109,6 +104,22 @@ func (n *endpoint) snapshot(ctx context.Context) (ibc.Snapshot, error) {
 		if e.Seen <= 0 || times[e.Height] != e.Seen {
 			return s, errors.New("event outside window")
 		}
+	}
+	return s, nil
+}
+
+func (n *endpoint) snapshot(ctx context.Context) (ibc.Snapshot, error) {
+	s, err := n.readSnapshot(ctx)
+	if err != nil {
+		return s, err
+	}
+	if len(s.Blocks) == 0 {
+		return s, errors.New("invalid or empty observer feed")
+	}
+	last := s.Blocks[len(s.Blocks)-1]
+	age := time.Since(time.UnixMilli(last.Seen))
+	if last.Height < 1 || age > 30*time.Second || age < -2*time.Second {
+		return s, errors.New("stale observation clock")
 	}
 	return s, nil
 }

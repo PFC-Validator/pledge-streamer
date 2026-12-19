@@ -1,0 +1,439 @@
+import {
+  esc,
+  fmt,
+  seconds,
+  dur,
+  clock,
+  icon,
+  tint,
+  logo,
+  legs,
+  labels,
+  inks,
+  spark,
+  plot,
+  orbit,
+} from './visuals.js'
+import * as wallet from './actions.js'
+const $ = (s) => document.querySelector(s),
+  dialog = $('#dialog')
+const metrics = { p50_ms: 'P50', p95_ms: 'P95', mean_ms: 'Avg' },
+  tabs = { chains: 'Chains', paths: 'Routes', relayers: 'Relayers' }
+let cfg,
+  d,
+  period = '24h',
+  metric = 'p50_ms',
+  tab = 'chains',
+  sort = 'receive.count',
+  order = -1,
+  hidden = new Set(),
+  series,
+  offline = true,
+  updated = 0,
+  req = 0,
+  page = 0,
+  query = '',
+  selected,
+  timer
+function route() {
+  try {
+    return (location.hash.slice(1) || 'overview').split('/').map(decodeURIComponent)
+  } catch {
+    return ['overview']
+  }
+}
+const name = (id) => esc(cfg.chains.find((c) => c.id === id)?.name || id)
+const feed = (id) => d.feeds.find((f) => f.chain === id)
+const fresh = (id) => !offline && Date.now() - updated < 30000 && feed(id)?.status === 'fresh'
+const coin = (id) => `<span class="coin">${logo(id)}${name(id)}</span>`
+const pair = (p) =>
+  `<span class="pair">${coin(p.source)} <span class="dim">→</span> ${coin(p.destination)}</span>`
+const short = (s) => (!s ? '—' : esc(s.length > 23 ? s.slice(0, 10) + '…' + s.slice(-7) : s))
+const href = (p) =>
+  '#path/' + [p.source, p.destination, p.source_channel].map(encodeURIComponent).join('/')
+const step = (l, r) => `<div class="step"><div class="muted">${l}</div><div>${r}</div></div>`
+const buttons = (values, current, action, style = 'switch') =>
+  `<div class="${style}">${Object.entries(values)
+    .map(
+      ([id, label]) =>
+        `<button class="${current === id ? 'on' : ''}" aria-pressed="${current === id}" data-action="${action}" data-val="${id}">${label}</button>`,
+    )
+    .join('')}</div>`
+function open(title, html) {
+  $('#sheet').innerHTML =
+    `<div class="heading"><h2 id="dialog-title">${esc(title)}</h2><button class="flat" data-action="close" aria-label="Close">${icon('close')}</button></div>${html}`
+  if (!dialog.open) dialog.showModal()
+  dialog.scrollTop = 0
+}
+function toast(s) {
+  clearTimeout(timer)
+  $('#toast').textContent = s
+  $('#toast').hidden = false
+  timer = setTimeout(() => ($('#toast').hidden = true), 3500)
+}
+function chart(r) {
+  series = r.series || d.series
+  return `<section class="panel"><div class="heading"><div class="group"><h2>Packet latency</h2><button class="info" data-action="method" aria-label="Latency definitions">i</button></div>${buttons(metrics, metric, 'metric')}</div>
+ <div class="legend">${legs.map((l, i) => `<button data-action="leg" data-val="${l}" title="${fmt(r[l].samples)} latency samples" aria-pressed="${!hidden.has(l)}"><span><i class="bullet" style="color:${inks[i]}"></i>${labels[i]}</span><b>${seconds(r[l][metric])}${r[l].samples ? '<em>s</em>' : ''}</b></button>`).join('')}</div><div id="chart" class="chart"></div></section>`
+}
+function draw() {
+  if ($('#chart')) plot($('#chart'), series, metric, hidden, period)
+}
+function flow() {
+  return `<section class="panel network"><div class="heading"><h2>Packet flow</h2><a class="link" href="#leaderboard/paths">${d.paths.length} routes ${icon('next')}</a></div>
+${orbit(d.chains, d.paths, d.total.sent, name)}
+<div class="routekey"><span>${fmt(d.total.timeouts)} timeouts</span><a href="#packets">Inspect packets ${icon('next')}</a></div></section>`
+}
+function board(kind, rows, title = 'Leaderboard', toggle = false) {
+  const signer = kind === 'relayers',
+    path = kind === 'paths'
+  const headers = {
+    'receive.count': 'Receives',
+    receive: 'Receive',
+    'ack.count': 'Acks',
+    ack: 'Ack',
+    ...(signer ? {} : { roundtrip: 'Round trip' }),
+  }
+  const key = sort in headers ? sort : 'receive.count'
+  const value = (r) => (key.endsWith('.count') ? r[key.split('.')[0]].count : r[key][metric])
+  const sorted = [...rows].sort((a, b) =>
+    value(a) == null ? Number(value(b) != null) : value(b) == null ? -1 : (value(a) - value(b)) * order,
+  )
+  const max = Object.fromEntries(legs.map((l) => [l, Math.max(1, ...rows.map((r) => r[l].count))]))
+  const count = (r, l, i) =>
+    `<td><span class="barval"><i style="--tint:${inks[i]};--w:${(r[l].count / max[l]) * 100}%"></i>${fmt(r[l].count)}</span></td>`
+  const ms = (r, l) => `<td title="${fmt(r[l].samples)} latency samples">${dur(r[l][metric])}</td>`
+  return `<section class="panel board"><div class="heading"><h2>${title}</h2>${toggle ? buttons(tabs, kind, 'tab', 'tabs') : ''}</div>
+ ${
+   rows.length
+     ? `<div class="scroll" tabindex="0"><table><thead><tr><th>#</th><th class="left">${path ? 'Route' : signer ? 'Relayer / chain' : 'Chain'}</th>
+ ${Object.entries(headers)
+   .map(
+     ([k, h]) =>
+       `<th aria-sort="${k === key ? (order === 1 ? 'ascending' : 'descending') : 'none'}"><button class="${k === key ? 'on' : ''}" data-action="sort" data-val="${k}">${h}${k.includes('.') ? '' : ' ' + metrics[metric]}${k === key ? (order === 1 ? ' ↑' : ' ↓') : ''}</button></th>`,
+   )
+   .join('')}
+ ${signer ? '' : '<th>Trend · ' + period + '</th><th></th>'}</tr></thead><tbody>${sorted
+   .map((r, i) => {
+     const url = path ? href(r) : '#chain/' + encodeURIComponent(r.chain)
+     const status = feed(r.chain)?.status
+     return `<tr><td class="rank">${String(i + 1).padStart(2, '0')}</td><td class="left">${signer ? `<button class="flat" data-action="signer" data-val="${esc(r.signer)}">${short(r.signer)}</button><br><small>${name(r.chain)}</small>` : `<a href="${url}">${path ? pair(r) : coin(r.chain)}</a>${path ? '<small>' + esc(r.source_channel) + '</small>' : status !== 'fresh' ? '<small class="gold">' + esc(status) + '</small>' : ''}`}</td>
+ ${count(r, 'receive', 0)}${ms(r, 'receive')}${count(r, 'ack', 1)}${ms(r, 'ack')}
+ ${signer ? '' : ms(r, 'roundtrip') + `<td>${spark(r.series, tint(r.chain || r.source), metric)}</td><td><a class="muted" href="${url}" aria-label="View details">${icon('chev')}</a></td>`}</tr>`
+   })
+   .join('')}</tbody></table></div>`
+     : '<p class="blank">No ' +
+       (signer ? 'attributed winners' : 'observations') +
+       ' in this window.</p>'
+ }
+ <div class="caption"><span>${signer ? 'Only legs with an observed signer are ranked.' : path ? 'Each route follows the original send direction. Acks return to the source.' : 'Receives count on the destination. Acks and round trips count on the source.'}</span><button class="link" data-action="method">Measurement guide</button></div></section>`
+}
+function summary(r) {
+  return `<section class="panel box"><h2>Packet observations</h2>${step('Sent', fmt(r.sent))}${legs.map((l, i) => step(labels[i], fmt(r[l].count) + '<br><small>' + fmt(r[l].samples) + ' timed</small>')).join('')}${step('Timeouts', fmt(r.timeouts))}</section>`
+}
+function packets() {
+  const rows = d.packets.filter((p) =>
+    [
+      p.sequence,
+      p.source,
+      p.destination,
+      name(p.source),
+      name(p.destination),
+      p.recv_signer,
+      p.ack_signer,
+      p.source_channel,
+    ]
+      .join(' ')
+      .toLowerCase()
+      .includes(query.toLowerCase()),
+  )
+  page = Math.max(0, Math.min(page, Math.ceil(rows.length / 12) - 1))
+  return `<section class="panel board"><div class="heading"><h2>Recent packets</h2><input value="${esc(query)}" class="search" type="search" aria-label="Filter recent packets" placeholder="Sequence, chain or signer"></div><div id="results">
+ <div class="scroll"><table><thead><tr><th>Sequence</th><th class="left">Route</th><th>Receive</th><th>Received by</th><th>Ack</th><th>Ack by</th><th>Round trip</th><th>Last event</th></tr></thead><tbody>
+ ${rows
+   .slice(page * 12, page * 12 + 12)
+   .map(
+     (p) =>
+       `<tr><td><button class="link" data-action="packet" data-val="${d.packets.indexOf(p)}">#${esc(p.sequence)}</button></td><td class="left"><a href="${href(p)}">${pair(p)}</a></td><td>${dur(p.receive)}</td><td>${short(p.recv_signer)}</td><td>${dur(p.ack)}</td><td>${short(p.ack_signer)}</td><td>${p.timeout_ms ? 'Timeout' : dur(p.roundtrip)}</td><td>${clock(Math.max(p.send_ms, p.recv_ms, p.write_ack_ms, p.ack_ms, p.timeout_ms), true)}</td></tr>`,
+   )
+   .join('')}</tbody></table></div>
+ ${rows.length ? '' : '<p class="blank">No matching packets.</p>'}
+ <div class="caption"><span>${rows.length} matches in latest ${d.packets.length} of ${fmt(d.packet_count)} packets</span><div class="group"><button class="link" data-action="prev" ${page ? '' : 'disabled'}>Previous</button> ${page + 1} / ${Math.max(1, Math.ceil(rows.length / 12))} <button class="link" data-action="next" ${rows.length > 12 * (page + 1) ? '' : 'disabled'}>Next</button></div></div></div></section>`
+}
+function inspect(p) {
+  selected = p
+  const when = (t) => (t ? esc(new Date(t).toLocaleString()) : 'Unobserved')
+  const eligible =
+    !cfg.demo && [p.source, p.destination].every((id) => cfg.recovery?.includes(id) && fresh(id))
+  let actions = ''
+  if (!p.ack_ms && !p.timeout_ms) {
+    const kinds = p.write_ack_height ? ['ack'] : p.send_height && !p.recv_ms ? ['recv', 'timeout'] : []
+    actions =
+      kinds.length && eligible
+        ? kinds
+            .map(
+              (k) =>
+                `<button data-action="recover" data-val="${k}">Check ${{ recv: 'receive', ack: 'acknowledgement', timeout: 'timeout' }[k]}</button>`,
+            )
+            .join('')
+        : '<p>Recovery needs two fresh proof readers, a packet height and a connected wallet. A missing observation alone does not prove a packet is stuck.</p>'
+  }
+  open(
+    'Packet #' + p.sequence,
+    `<a href="${href(p)}">${pair(p)}</a><small>${esc(p.source_channel)} → ${esc(p.destination_channel)}</small>
+ ${step('Send', when(p.send_ms))}${step('Receive · ' + dur(p.receive), when(p.recv_ms))}${step('Receive signer', esc(p.recv_signer) || 'Unknown')}
+ ${step('Ack written', when(p.write_ack_ms))}${step('Ack · ' + dur(p.ack), when(p.ack_ms))}${step('Ack signer', esc(p.ack_signer) || 'Unknown')}
+ ${step('Round trip', dur(p.roundtrip))}${p.timeout_ms ? step('Timeout', when(p.timeout_ms)) : ''}${p.ack_result ? step('Result', esc(p.ack_result)) : ''}<div class="actions">${actions}</div>`,
+  )
+}
+function readerInfo() {
+  open(
+    'Reader status',
+    (cfg.demo ? '<p>Illustrative data only. No readers connected.</p>' : '') +
+      d.feeds
+        .map((f) =>
+          step(
+            coin(f.chain) +
+              `<small>${esc(f.slug)} · ${esc(f.mode)}<br>${fmt(f.race_ready)} / ${fmt(f.race_feeds)} race feeds</small>`,
+            `<span class="${f.status === 'fresh' ? 'mint' : 'gold'}">${esc(f.status)}</span><br><small>${f.height ? 'Block ' + fmt(f.height) : 'No block'} · ${f.seen_ms ? clock(f.seen_ms, true) : 'Unseen'}<br>${f.gaps} gaps · ${f.rejected} rejected · ${f.evicted} evicted</small>`,
+          ),
+        )
+        .join(''),
+  )
+}
+function method() {
+  open(
+    'How latency is measured',
+    `<div class="stack"><p>Times use Streamer observation clocks. They include block production, propagation and reader delay. They do not measure a relayer’s signing or broadcast speed.</p>
+ <div><h3 class="mint">Receive</h3><p>Send on A to receipt on B. Ranked under B.</p></div>
+ <div><h3 class="purple">Acknowledgement</h3><p>Ack written on B to acknowledgement on A. Ranked under A.</p></div>
+ <div><h3 class="gold">Round trip</h3><p>Send to acknowledgement on A for the same packet. Ranked under A. The trend column shows round trips.</p></div>
+ <p>Each leg counts when observed. Only matched timestamps in order contribute to latency. A dash means no timed sample. P50 is the median and P95 is the 95th percentile. Each summary pools individual samples across the selected window.</p>
+ <p>Route arrows follow the send. Open a chain or route for timed sample counts. Signers appear only when Streamer can attribute a leg.</p></div>`,
+  )
+}
+function status() {
+  const stale = d.feeds.filter((f) => f.status !== 'fresh'),
+    issues = []
+  if (offline)
+    issues.push('Refresh failed. Showing saved observations from ' + clock(d.generated_ms, true) + '.')
+  if (stale.length)
+    issues.push(
+      stale.map((f) => name(f.chain) + ' · ' + esc(f.status)).join(' / ') + '. Coverage is partial.',
+    )
+  if (d.truncated || d.feeds.some((f) => f.gaps || f.rejected || f.evicted))
+    issues.push('History has gaps or excluded observations.')
+  if (d.storage_error) issues.push('History could not be saved.')
+  if (d.feeds.some((f) => f.race_ready < f.race_feeds)) issues.push('Signer coverage is partial.')
+  $('#notice').innerHTML = issues.length
+    ? `<div class="notice">${issues.join(' ')} <button class="link" data-action="feeds">Reader status</button></div>`
+    : ''
+  return `<div class="ticker"><button data-action="feeds"><i class="bullet ${cfg.demo || stale.length || offline ? 'gold' : 'mint'}"></i>${cfg.demo ? 'Demo data' : esc(cfg.environment) + ' · ' + (d.feeds.length - stale.length) + '/' + d.feeds.length + ' fresh'}</button> · ${d.chains.length} chains · Updated ${clock(d.generated_ms)}</div>`
+}
+function render(quiet = false) {
+  const [kind, a, b, c] = route(),
+    form = ['transfer', 'fund'].includes(kind),
+    detail = ['chain', 'path'].includes(kind)
+  const r =
+    kind === 'chain'
+      ? d.chains.find((x) => x.chain === a)
+      : d.paths.find((x) => x.source === a && x.destination === b && (!c || x.source_channel === c))
+  const title =
+    {
+      overview: 'Interchain overview',
+      leaderboard: 'Leaderboard',
+      packets: 'Packet explorer',
+      transfer: 'IBC transfer',
+      fund: 'Fund relayers',
+      chain: name(a),
+      path: name(a) + ' → ' + name(b),
+    }[kind] || 'Interchain overview'
+  document
+    .querySelectorAll('nav a')
+    .forEach((el) => el.classList.toggle('current', el.hash === '#' + (detail ? 'leaderboard' : kind)))
+  $('#top').innerHTML =
+    `<div class="headline"><div>${detail ? '<a class="crumb" href="#leaderboard/paths">← Leaderboard</a>' : ''}<h1>${title}</h1>${status()}</div><div class="tools">${form ? '' : buttons({ '1h': '1h', '6h': '6h', '24h': '24h', '7d': '7d' }, period, 'window')}<button class="square" data-action="refresh" aria-label="Refresh">${icon('refresh')}</button></div></div>`
+  if (quiet && form) {
+    wallet.refreshEligibility()
+    return
+  }
+  if (quiet && dialog.open) return
+  const focus =
+    quiet && $('#view').contains(document.activeElement) ? document.activeElement.dataset : null
+  let html = ''
+  if (form) html = wallet.page(kind)
+  else if (detail && !r) html = '<p class="blank">No matching chain or route in this window.</p>'
+  else if (detail) {
+    const paths = d.paths.filter((p) => p.source === a || p.destination === a)
+    const rev = paths.find(
+      (p) => p.source === b && p.destination === a && p.source_channel === r.destination_channel,
+    )
+    html =
+      (kind === 'path'
+        ? `<div class="group channel">${esc(r.source_channel)} → ${esc(r.destination_channel)} ${rev ? `<a class="link" href="${href(rev)}">${icon('reverse')} Reverse route</a>` : ''}</div>`
+        : '') +
+      `<div class="hero">${chart(r)}${summary(r)}</div>` +
+      (kind === 'chain'
+        ? board('paths', paths, 'Routes') +
+          board(
+            'relayers',
+            d.relayers.filter((x) => x.chain === a),
+            'Relayers',
+          )
+        : board('relayers', r.relayers, 'Relayers') + packets())
+  } else if (kind === 'packets') html = packets()
+  else if (kind === 'leaderboard')
+    html =
+      `<div class="heading"><p>Rank by packet volume or by time to completion.</p>${buttons(metrics, metric, 'metric')}</div>` +
+      board(tab, d[tab], tabs[tab], true)
+  else
+    html =
+      `<div class="hero">${chart(d.total)}${flow()}</div>` + board(tab, d[tab], 'Leaderboard', true)
+  $('#view').innerHTML = html
+  if (form) wallet.bind(kind)
+  draw()
+  if (focus?.action)
+    Array.from($('#view').querySelectorAll('[data-action]'))
+      .find((x) => x.dataset.action === focus.action && x.dataset.val === focus.val)
+      ?.focus({ preventScroll: true })
+}
+async function get(url) {
+  const res = await fetch(url, { signal: AbortSignal.timeout(10000) })
+  if (!res.ok) throw Error('Request failed')
+  return res.json()
+}
+async function update(quiet = false) {
+  const seq = ++req,
+    [kind, a, b] = route(),
+    args = new URLSearchParams({ window: period })
+  if (kind === 'path') {
+    args.set('source', a)
+    args.set('destination', b)
+  }
+  try {
+    if (!cfg) {
+      const config = await get('/api/config')
+      if (seq !== req) return
+      cfg = config
+      if (!cfg.demo) {
+        period = '1h'
+        args.set('window', period)
+      }
+      wallet.init(cfg, open, toast, fresh)
+    }
+    const result = await get('/api/stats?' + args)
+    if (seq !== req) return
+    if (kind === 'path' && route()[3])
+      result.packets = result.packets.filter((p) => p.source_channel === route()[3])
+    d = result
+    updated = Date.now()
+    offline = false
+  } catch {
+    if (seq !== req) return
+    offline = true
+    if (!d || !quiet) {
+      $('#view').innerHTML =
+        '<p class="blank">Could not read this view. <button data-action="refresh">Retry</button></p>'
+      $('#top').innerHTML = ''
+      d = null
+      return
+    }
+  }
+  render(quiet)
+}
+document.addEventListener('click', (e) => {
+  const el = e.target.closest('[data-action]')
+  if (e.target.closest('dialog a')) dialog.close()
+  if (!el) return
+  const { action, val } = el.dataset
+  switch (action) {
+    case 'close':
+      return dialog.close()
+    case 'refresh':
+      return update(!!$('#wallet-form'))
+    case 'wallet':
+      return cfg && wallet.choose()
+    case 'method':
+      return method()
+    case 'feeds':
+      return d && readerInfo()
+    case 'window':
+      period = val
+      page = 0
+      return update()
+    case 'metric':
+      metric = val
+      break
+    case 'tab':
+      if (route()[0] === 'leaderboard') {
+        location.hash = 'leaderboard/' + val
+        return
+      }
+      tab = val
+      break
+    case 'leg':
+      if (hidden.has(val)) hidden.delete(val)
+      else if (hidden.size < 2) hidden.add(val)
+      else return toast('Keep one line visible')
+      break
+    case 'sort':
+      order = sort === val ? -order : val.includes('.') ? -1 : 1
+      sort = val
+      break
+    case 'signer':
+      return open('Relayer address', '<div class="detail">' + esc(val) + '</div>')
+    case 'packet':
+      return inspect(d.packets[Number(val)])
+    case 'recover':
+      return wallet.recover(selected, val)
+    case 'prev':
+      page--
+      break
+    case 'next':
+      page++
+      break
+    default:
+      return
+  }
+  render()
+  Array.from(document.querySelectorAll('[data-action]'))
+    .find((x) => x.dataset.action === action && x.dataset.val === val)
+    ?.focus({ preventScroll: true })
+})
+document.addEventListener('input', (e) => {
+  if (!e.target.matches('.search')) return
+  query = e.target.value
+  page = 0
+  const temp = document.createElement('div')
+  temp.innerHTML = packets()
+  $('#results').replaceWith(temp.querySelector('#results'))
+})
+function navigate() {
+  dialog.close()
+  if (location.hash === '#main') return $('#main').focus()
+  const [kind, a] = route()
+  tab = kind === 'leaderboard' && Object.hasOwn(tabs, a) ? a : 'chains'
+  page = 0
+  query = ''
+  scrollTo(0, 0)
+  $('#main').focus()
+  update()
+}
+$('.skip').onclick = (e) => {
+  e.preventDefault()
+  $('#main').focus()
+}
+$('#connect').insertAdjacentHTML('afterbegin', icon('wallet'))
+addEventListener('hashchange', navigate)
+addEventListener('resize', draw)
+setInterval(() => {
+  if (
+    !document.hidden &&
+    !cfg?.demo &&
+    (!$('#view').contains(document.activeElement) ||
+      $('#wallet-form') ||
+      ['tab', 'metric', 'leg', 'sort'].includes(document.activeElement.dataset.action))
+  )
+    update(!!d)
+}, 12000)
+navigate()

@@ -1,0 +1,58 @@
+# Run separately from compose.yaml. The four reader containers already exist
+# and have DNS names matching their names below on the private network.
+x-runtime: &runtime
+  image: streamer-portal:local
+  pull_policy: never
+  read_only: true
+  security_opt: ["no-new-privileges:true"]
+  cap_drop: [ALL]
+  restart: unless-stopped
+
+services:
+  portal:
+    <<: *runtime
+    command: ["-listen", ":8080", "-config", "/profiles/mainnet.json"]
+    ports: ["127.0.0.1:8908:8080"]
+    networks: [gateway, readers]
+    volumes:
+      - ${PORTAL_HOME:?Set PORTAL_HOME}/profiles/mainnet.json:/profiles/mainnet.json:ro
+      - ${PORTAL_HOME}/client:/client:ro
+      - ${PORTAL_HOME}/history:/history
+
+  bridge-phoenix-1:
+    <<: *runtime
+    network_mode: "container:reader-phoenix-1"
+    command: ["-listen", ":8910", "-config", "/profiles/bridge.json"]
+    volumes:
+      - ${PORTAL_HOME}/profiles/bridge-phoenix-1.json:/profiles/bridge.json:ro
+      - ${PORTAL_HOME}/server/phoenix-1:/identity:ro
+
+  bridge-osmosis-1:
+    <<: *runtime
+    network_mode: "container:reader-osmosis-1"
+    command: ["-listen", ":8910", "-config", "/profiles/bridge.json"]
+    volumes:
+      - ${PORTAL_HOME}/profiles/bridge-osmosis-1.json:/profiles/bridge.json:ro
+      - ${PORTAL_HOME}/server/osmosis-1:/identity:ro
+
+  bridge-injective-1:
+    <<: *runtime
+    network_mode: "container:reader-injective-1"
+    command: ["-listen", ":8910", "-config", "/profiles/bridge.json"]
+    volumes:
+      - ${PORTAL_HOME}/profiles/bridge-injective-1.json:/profiles/bridge.json:ro
+      - ${PORTAL_HOME}/server/injective-1:/identity:ro
+
+  bridge-secret-4:
+    <<: *runtime
+    network_mode: "container:reader-secret-4"
+    command: ["-listen", ":8910", "-config", "/profiles/bridge.json"]
+    volumes:
+      - ${PORTAL_HOME}/profiles/bridge-secret-4.json:/profiles/bridge.json:ro
+      - ${PORTAL_HOME}/server/secret-4:/identity:ro
+
+networks:
+  gateway: {}
+  readers:
+    external: true
+    name: streamer-portal-readers
