@@ -80,3 +80,13 @@ Check `/races` locally for the unsigned report and `/metrics` for bounded window
 - `streamer_ibc_race_window_signer_observed` counts rows with signer evidence. An observed signer can be another relayer. To claim a win match the outgoing hash with a committed successful packet event on the correct channel, sequence and leg.
 
 Signing is a separate deployment decision. Read the [signer contract and journal requirements](ibc-relay.md#transaction-policy) before enabling it. Never use a validator key or share a fee account across independent signing workers.
+
+### Run without a fee account
+
+For a worker that only prepares and verifies messages, omit the entire `tx` section and set the following top-level field instead. This still requires local and remote readers, a single oriented route, mTLS and a writable history directory.
+
+```json
+{"race":{"verify_only":true,"file":"/var/lib/streamer/proofs.json","listen":"127.0.0.1:8883"}}
+```
+
+Successful preparations are recorded as `verified` and counted by `streamer_ibc_race_window_verified_only`. Such rows have no simulation, gas quote, readiness margin, signature or broadcast. A configured transaction account, gas budget or live flag is rejected in this mode.

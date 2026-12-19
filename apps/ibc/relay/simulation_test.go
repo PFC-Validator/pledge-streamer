@@ -103,6 +103,14 @@ func TestStreamerRoundTrip(t *testing.T) {
 		require.Equal(t, event, job.Hint.Kind)
 		endpointPeer := remoteFixture(t, peer, there.Chain)
 		w := worker{cfg: Config{Tx: &tx.Config{}, Race: &RaceConfig{Gas: 1200000}}, target: local, execution: &simExecution{simSource: local}, peers: map[string]*endpoint{there.Chain: endpointPeer}, signer: local.SenderAccount.GetAddress().String()}
+		verified := newRow(job)
+		saved := w.cfg
+		w.cfg = Config{Race: &RaceConfig{VerifyOnly: true}}
+		require.NoError(t, w.measure(t.Context(), ibc.Route{A: here, B: there}, job, &verified, nil))
+		require.Positive(t, verified.ProofMS)
+		require.Zero(t, verified.ReadyMS)
+		require.Empty(t, verified.Fee)
+		w.cfg = saved
 		row := newRow(job)
 		var msgs []sdk.Msg
 		err := w.measure(t.Context(), ibc.Route{A: here, B: there}, job, &row, func(_ context.Context, _ tx.RPC, _ tx.Config, built []sdk.Msg, _ uint64) (tx.Result, error) {

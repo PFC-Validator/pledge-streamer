@@ -185,6 +185,9 @@ func (w *worker) runRaces(ctx context.Context, hub *feedHub) error {
 							row.Status = "waiting"
 						}
 					}
+					if row.Status == "simulated" && w.cfg.Race.VerifyOnly {
+						row.Status = "verified"
+					}
 					history.store(row, false)
 				}
 			}

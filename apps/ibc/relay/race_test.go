@@ -73,6 +73,21 @@ func TestRaceScope(t *testing.T) {
 	require.NoError(t, e)
 	_, e = c.validate(true)
 	require.Error(t, e)
+	c.Race.VerifyOnly = true
+	_, e = c.validate(false)
+	require.Error(t, e)
+	saved := c.Tx
+	c.Tx = nil
+	_, e = c.validate(false)
+	require.Error(t, e)
+	c.Race.Gas = 0
+	_, e = c.validate(false)
+	require.NoError(t, e)
+	_, e = c.validate(true)
+	require.Error(t, e)
+	c.Tx = saved
+	c.Race.VerifyOnly = false
+	c.Race.Gas = 1000
 	c.Tx.Broadcast = true
 	_, e = c.validate(false)
 	require.Error(t, e)

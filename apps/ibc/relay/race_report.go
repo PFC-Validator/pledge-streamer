@@ -13,15 +13,25 @@ import (
 	"time"
 
 	"github.com/PFC-Validator/pledge-streamer/apps/ibc"
+	"github.com/PFC-Validator/pledge-streamer/apps/ibc/relay/tx"
 	abci "github.com/cometbft/cometbft/abci/types"
 	core "github.com/cometbft/cometbft/rpc/core/types"
 )
 
 type RaceConfig struct {
-	Listen string `json:"listen,omitempty"`
-	File   string `json:"file"`
-	Gas    uint64 `json:"gas"`
+	VerifyOnly bool   `json:"verify_only,omitempty"`
+	Listen     string `json:"listen,omitempty"`
+	File       string `json:"file"`
+	Gas        uint64 `json:"gas"`
 }
+
+func (c RaceConfig) validMode(t *tx.Config) bool {
+	if c.VerifyOnly {
+		return t == nil && c.Gas == 0
+	}
+	return t != nil && !t.Broadcast && t.Signer == "" && c.Gas > 0 && c.Gas <= t.MaxGas
+}
+
 type RaceRow struct {
 	FinishedMS int64 `json:"finished_ms,omitempty"`
 

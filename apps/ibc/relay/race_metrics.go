@@ -38,12 +38,15 @@ func (l *raceLog) metrics(w http.ResponseWriter) {
 	l.mu.Unlock()
 	for _, kind := range []string{"recv", "ack"} {
 		var samples []int64
-		failed, observed, total := 0, 0, 0
+		failed, observed, total, verified := 0, 0, 0, 0
 		for _, r := range rows {
 			if r.Kind != kind {
 				continue
 			}
 			total++
+			if r.Status == "verified" {
+				verified++
+			}
 			if r.Status == "failed" {
 				failed++
 			}
@@ -55,6 +58,7 @@ func (l *raceLog) metrics(w http.ResponseWriter) {
 			}
 		}
 		labels := fmt.Sprintf("worker=%q,leg=%q", l.chain, kind)
+		fmt.Fprintf(&b, "streamer_ibc_race_window_verified_only{%s} %d\n", labels, verified)
 		fmt.Fprintf(&b, "streamer_ibc_race_window_rows{%s} %d\nstreamer_ibc_race_window_failed{%s} %d\nstreamer_ibc_race_window_signer_observed{%s} %d\nstreamer_ibc_race_window_samples{%s} %d\n", labels, total, labels, failed, labels, observed, labels, len(samples))
 		if n := len(samples); n > 0 {
 			sort.Slice(samples, func(i, j int) bool { return samples[i] < samples[j] })

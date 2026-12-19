@@ -194,9 +194,11 @@ func (w *worker) measure(ctx context.Context, r ibc.Route, j Job, row *RaceRow, 
 		go warmTarget(local)
 	}
 	exec := &raceExecution{w.execution, raceReads{trace: tr}}
-	go exec.Status(ctx)
-	query, _ := (&auth.QueryAccountInfoRequest{Address: w.signer}).Marshal()
-	go exec.ABCIQueryWithOptions(ctx, raceAccount, query, rpc.ABCIQueryOptions{})
+	if !w.cfg.Race.VerifyOnly {
+		go exec.Status(ctx)
+		query, _ := (&auth.QueryAccountInfoRequest{Address: w.signer}).Marshal()
+		go exec.ABCIQueryWithOptions(ctx, raceAccount, query, rpc.ABCIQueryOptions{})
+	}
 	go checkPath(ctx, peer, r.B, r.A, height-1)
 	k := host.PacketCommitmentKey("transfer", r.B.Channel, seq)
 	if j.Kind == "ack" {
@@ -210,6 +212,9 @@ func (w *worker) measure(ctx context.Context, r ibc.Route, j Job, row *RaceRow, 
 		return e
 	}
 	row.Updates = len(msgs) - 1
+	if w.cfg.Race.VerifyOnly {
+		return nil
+	}
 	result, e := probe(ctx, exec, *w.cfg.Tx, msgs, w.cfg.Race.Gas)
 	row.Fee = result.Fee
 	row.GasUsed = result.GasUsed
