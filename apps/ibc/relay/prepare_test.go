@@ -276,3 +276,13 @@ func TestPrepareAtomicUpdate(t *testing.T) {
 		})
 	}
 }
+
+func TestTimeoutWaitsForLocalSend(t *testing.T) {
+	src, dst := ibc.End{Chain: "secret-4", Channel: "channel-16"}, ibc.End{Chain: "phoenix-1", Channel: "channel-3"}
+	local := newPrepareNode(t, src, dst, "07-tendermint-38", "07-tendermint-4")
+	local.seal(t, src.Chain, time.Now().UTC())
+	j := Job{"timeout", ibc.Event{Kind: ibc.Send, Height: local.tip.Height + 1, Src: src, Dst: dst, Sequence: "17"}}
+	if _, err := Prepare(t.Context(), local, nil, src, dst, j, "test"); !errors.Is(err, ErrWait) {
+		t.Fatalf("lost send ahead of local store: %v", err)
+	}
+}

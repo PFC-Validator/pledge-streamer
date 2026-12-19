@@ -188,6 +188,11 @@ func Prepare(ctx context.Context, local, peer Source, here, there ibc.End, job J
 	if err != nil || seq == 0 || strconv.FormatUint(seq, 10) != e.Sequence {
 		return nil, errors.New("bad sequence")
 	}
+	// A new send can reach the observer before the local store view
+	// includes it. Absence at an earlier height is not settlement.
+	if job.Kind == "timeout" && dst.RevisionHeight < uint64(e.Height) {
+		return nil, ErrWait
+	}
 	var value []byte
 	h := int64(dst.RevisionHeight)
 	if job.Kind == "recv" {

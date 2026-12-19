@@ -20,6 +20,7 @@ jobs:
           cache-dependency-path: apps/ibc/relay/go.sum
       - run: go vet ./...
       - run: go test -race -count=1 -p 2 ./...
+      - run: go test -tags ibcsim -count=1 -run '^Test(StreamerRoundTrip|PacketTimeoutRefund)$' .
       - run: CGO_ENABLED=0 go build -trimpath -o "$RUNNER_TEMP/streamer-relay" ./cmd/streamer-relay
       - run: git diff --exit-code -- go.mod go.sum
 
