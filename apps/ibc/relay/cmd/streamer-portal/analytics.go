@@ -36,6 +36,8 @@ type packet struct {
 	Result         string `json:"ack_result"`
 	RecvEstimated  bool   `json:"recv_estimated,omitempty"`
 	AckEstimated   bool   `json:"ack_estimated,omitempty"`
+	RecvSample     string `json:"recv_rpc_sample,omitempty"`
+	AckSample      string `json:"ack_rpc_sample,omitempty"`
 	RecvMemo       string `json:"recv_memo"`
 	AckMemo        string `json:"ack_memo"`
 	RecvSigner     string `json:"recv_signer"`
@@ -281,7 +283,7 @@ func (a *Analytics) report(now, window int64, source, destination string) analyt
 				s.Roundtrip.add(p.Roundtrip)
 			}
 		})
-		credit := func(at int64, chain, signer, memo string, ack bool, value *int64) {
+		credit := func(at int64, chain, signer, memo, sample string, ack bool, value *int64) {
 			if at <= begin || at <= 0 || signer == "" {
 				return
 			}
@@ -291,10 +293,11 @@ func (a *Analytics) report(now, window int64, source, destination string) analyt
 			key, software, generic := classifyMemo(chain, signer, memo)
 			for _, board := range []*attribution{&report.attribution, &path.attribution, &chains[chain].attribution} {
 				board.credit(p.packetPath, walletID{chain, signer}, key, software, generic, ack, value)
+				board.bySoftware[software].observeMemo(memo, sample, chain)
 			}
 		}
-		credit(p.Recv, p.Destination, p.RecvSigner, p.RecvMemo, false, p.Receive)
-		credit(p.Acknowledged, p.Source, p.AckSigner, p.AckMemo, true, p.Ack)
+		credit(p.Recv, p.Destination, p.RecvSigner, p.RecvMemo, p.RecvSample, false, p.Receive)
+		credit(p.Acknowledged, p.Source, p.AckSigner, p.AckMemo, p.AckSample, true, p.Ack)
 	}
 	total.finish()
 	report.Total = total.stats

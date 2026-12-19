@@ -14,7 +14,14 @@ const group = {
   receive: leg(2),
   ack: leg(1),
 }
-const extra = { ...group, software: 'Unknown', wallets: [w], memo: '', label: w.signer, receive: leg(0) }
+const extra = {
+  ...group,
+  software: 'Unknown',
+  wallets: [w],
+  memo: '',
+  label: w.signer,
+  receive: leg(0),
+}
 const name = (id) => id
 test('distinct wallets and groups, signing chain labels and coverage of attributed legs', () => {
   const scope = {
@@ -42,7 +49,7 @@ test('wallet details include matching memos only, user strings escaped', () => {
     name,
   )
   assert.match(details, /&lt;relay&gt;/)
-  assert.match(details, /No memo/)
+  assert.match(details, /No verified memo/)
   assert.doesNotMatch(details, /wrong|<relay>/)
   assert.match(rankLabel(group, 1, name), /&lt;relay&gt;/)
   assert.match(identityDetails(group, [], name), /secret1abc/)
@@ -59,4 +66,29 @@ test('empty and unattributed states differ', () => {
   const html = (n) => softwarePanel({ receive: leg(n), ack: leg(0), groups: [], relayers: [] }, name)
   assert.match(html(0), /No receives/)
   assert.match(html(1), /No signing wallets/)
+})
+test('memo samples show their provenance, count and missing records without injecting markup', () => {
+  const html = softwareDetails(
+    {
+      ...group,
+      software: 'Unknown',
+      examples: [
+        { chain: 'secret-4', text: '<script>example</script>', rpc: true, count: 5 },
+        { chain: 'phoenix-1', text: 'label', rpc: false, count: 1 },
+      ],
+      unavailable: 2,
+    },
+    name,
+    () => '#',
+  )
+  for (const expected of [
+    'Public RPC',
+    'Verified',
+    'secret-4 · 5 legs',
+    'phoenix-1 · 1 leg',
+    '&lt;script&gt;',
+    'No memo text available for 2 legs',
+  ])
+    assert.ok(html.includes(expected), expected)
+  assert.doesNotMatch(html, /<script>/)
 })

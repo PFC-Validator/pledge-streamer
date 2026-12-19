@@ -86,7 +86,7 @@ export function softwarePanel(scope, name, link = false) {
     fmt(total) +
     ' of ' +
     fmt(all) +
-    ' receive and ack legs have a signer. Software is inferred from memos. Active relayers are estimated from wallets and distinctive shared memos.</span>' +
+    ' receive and ack legs have a signer. Select a software label for memo samples. Active relayers are estimated from wallets and distinctive shared memos.</span>' +
     (link
       ? '<a class="link" href="#leaderboard">View leaderboard →</a>'
       : '<button class="link" data-action="method">Measurement guide</button>') +
@@ -145,7 +145,7 @@ function memo(r) {
     esc(r.software || 'Unknown') +
     (r.generic ? ' · Shared software label' : '') +
     '</small><div class="detail"><bdi>' +
-    esc(r.memo || 'No memo · grouped by wallet') +
+    esc(r.memo || 'No verified memo · grouped by wallet') +
     '</bdi></div></div>'
   )
 }
@@ -179,6 +179,7 @@ export function softwareDetails(r, name, href) {
     caveat +
     '</p>' +
     timing(r) +
+    memoSamples(r, name) +
     '<h3>Routes</h3>' +
     paths
       .map(
@@ -199,5 +200,40 @@ export function softwareDetails(r, name, href) {
       )
       .join('') +
     walletList(r, name)
+  )
+}
+
+function memoSamples(row, name) {
+  const samples = row.examples || []
+  const missing = row.unavailable || 0
+  if (!samples.length && !missing) return ''
+  const notes = samples.some((x) => x.rpc)
+    ? '<p>Public RPC samples match the winning packet and signer. Streamer could not verify the block locally, so these samples do not affect software counts or wallet grouping.</p>'
+    : ''
+  const examples = samples
+    .map(
+      (x) =>
+        '<div class="memo-sample"><div class="group"><b class="' +
+        (x.rpc ? 'gold' : 'mint') +
+        '">' +
+        (x.rpc ? 'Public RPC' : 'Verified') +
+        '</b><small>' +
+        name(x.chain) +
+        ' · ' +
+        plural(x.count, 'leg') +
+        '</small></div><bdi class="detail">' +
+        esc(x.text) +
+        '</bdi></div>',
+    )
+    .join('')
+  const unavailable = missing
+    ? '<p class="sample-gap">No memo text available for ' + plural(missing, 'leg') + '.</p>'
+    : ''
+  return (
+    '<section class="memo-samples"><h3>Memo samples</h3>' +
+    notes +
+    examples +
+    unavailable +
+    '</section>'
   )
 }

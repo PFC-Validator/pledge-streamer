@@ -115,9 +115,50 @@ func TestMemoVerifiedAndCached(t *testing.T) {
 	require.Empty(t, in.Rows[0].Winner.Memo)
 	require.EqualValues(t, 2, commits.Load())
 	m.chain = "other"
-	require.Empty(t, m.verified(t.Context(), 71))
+	txs, _ = m.transactions(t.Context(), 71)
+	require.Empty(t, txs)
 	require.EqualValues(t, 2, blocks.Load(), "wrong local chain must prevent remote access")
 	in.Rows[0].Winner.Signer = "cosmos1bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
 	a.race(in)
 	require.Empty(t, a.history[k].Packet.RecvMemo, "conflicting winners clear attribution")
+}
+
+func TestRPCSampleIsNotSoftwareEvidence(t *testing.T) {
+	txs := cm.Txs{testMemoTx(t, "recv", false)}
+	h := cm.Header{ChainID: "dst", Height: 71, ValidatorsHash: bytes.Repeat([]byte{7}, 32), DataHash: txs.Hash()}
+	block, err := cjson.Marshal(core.ResultBlock{Block: &cm.Block{Header: h, Data: cm.Data{Txs: txs}}})
+	require.NoError(t, err)
+	local := httptest.NewServer(http.NotFoundHandler())
+	defer local.Close()
+	remote := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { fmt.Fprintf(w, `{"result":%s}`, block) }))
+	defer remote.Close()
+	cfg := Bridge{Chain: "dst", RPC: local.URL, ExecutionRPC: remote.URL}
+	var in raceInput
+	require.NoError(t, json.Unmarshal([]byte(`{"chain":"dst","mode":"unsigned","races":[{"source":{"chain":"src","channel":"channel-1"},"destination":{"chain":"dst","channel":"channel-2"},"kind":"recv","sequence":"9","winner":{"height":71,"tx_index":0,"event_signer":"`+memoSigner+`"}}]}`), &in))
+	m, err := newMemoReader(cfg, remote.Client())
+	require.NoError(t, err)
+	m.attach(t.Context(), &in)
+	require.Empty(t, in.Rows[0].Winner.Sample)
+	cfg.HistoricalSamples = true
+	m, err = newMemoReader(cfg, remote.Client())
+	require.NoError(t, err)
+	for range 2 {
+		m.attach(t.Context(), &in)
+		require.Equal(t, "relay recv", in.Rows[0].Winner.Sample)
+		require.Empty(t, in.Rows[0].Winner.Memo)
+	}
+	a, err := NewAnalytics([]Feed{{Chain: "dst"}, {Chain: "src"}}, "")
+	require.NoError(t, err)
+	k := keyOf(in.Rows[0].Source, in.Rows[0].Destination, "9")
+	a.history[k] = savedObservation{Packet: packet{packetKey: k, RecvHeight: 71, Recv: 9900}}
+	in.Rows[0].Winner.Sample = "Hermes v1.13"
+	a.race(in)
+	r := a.report(10000, 2400, "", "")
+	require.Equal(t, "Unknown", r.Software[0].Software)
+	require.Empty(t, r.Groups[0].Memo)
+	require.Equal(t, []memoExample{{Text: "Hermes v1.13", Chain: "dst", Count: 1, RPC: true}}, r.Paths[0].Software[0].Examples)
+	in.Rows[0].Winner.Memo = "Streamer"
+	a.race(in)
+	require.Empty(t, a.history[k].Packet.RecvSample)
+	require.Equal(t, "Streamer", a.report(10000, 2400, "", "").Software[0].Software)
 }

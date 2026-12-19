@@ -1187,3 +1187,26 @@ footer span:first-child {
     white-space: normal;
   }
 }
+.memo-samples p {
+  font-size: 13px;
+}
+.memo-sample {
+  margin-top: 10px;
+  padding: 12px 14px;
+  background: var(--base);
+  border: 1px solid var(--ruler);
+  border-radius: 9px;
+}
+.memo-sample .group {
+  justify-content: space-between;
+  font-size: 13px;
+}
+.memo-sample .detail {
+  display: block;
+  margin-top: 7px;
+  user-select: all;
+  white-space: pre-wrap;
+}
+.sample-gap {
+  margin-top: 12px;
+}

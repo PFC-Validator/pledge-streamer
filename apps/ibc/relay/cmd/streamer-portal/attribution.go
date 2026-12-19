@@ -91,6 +91,7 @@ func (p *participants) add(w walletID, ack bool, value *int64) {
 }
 func (p *participants) finish() {
 	p.credits.finish()
+
 	for w := range p.seen {
 		p.Wallets = append(p.Wallets, w)
 	}
@@ -120,8 +121,17 @@ type softwarePath struct {
 	packetPath
 	credits
 }
+type memoExample struct {
+	Text  string `json:"text"`
+	RPC   bool   `json:"rpc"`
+	Chain string `json:"chain"`
+	Count int    `json:"count"`
+}
 type softwareScore struct {
-	Software string `json:"software"`
+	Software    string        `json:"software"`
+	Examples    []memoExample `json:"examples,omitempty"`
+	Unavailable int           `json:"unavailable"`
+	examples    map[memoExample]int
 	participants
 	Paths  []*softwarePath `json:"paths"`
 	byPath map[packetPath]*softwarePath
@@ -209,6 +219,7 @@ func (a *attribution) finalize() {
 	a.Software = make([]*softwareScore, 0, len(a.bySoftware))
 	for _, s := range a.bySoftware {
 		s.finish()
+		s.finishExamples()
 		for _, p := range s.byPath {
 			p.finish()
 			s.Paths = append(s.Paths, p)
@@ -232,4 +243,43 @@ func (a *attribution) finalize() {
 	})
 	a.byGroup = nil
 	a.bySoftware = nil
+}
+
+func (s *softwareScore) observeMemo(memo, sample, chain string) {
+	e := memoExample{Text: strings.TrimSpace(memo), Chain: chain}
+	if e.Text == "" {
+		e.Text = strings.TrimSpace(sample)
+		e.RPC = true
+	}
+	if e.Text == "" {
+		s.Unavailable++
+		return
+	}
+	if s.examples == nil {
+		s.examples = map[memoExample]int{}
+	}
+	s.examples[e]++
+}
+func (s *softwareScore) finishExamples() {
+	for e, n := range s.examples {
+		e.Count = n
+		s.Examples = append(s.Examples, e)
+	}
+	sort.Slice(s.Examples, func(i, j int) bool {
+		x, y := s.Examples[i], s.Examples[j]
+		if x.RPC != y.RPC {
+			return !x.RPC
+		}
+		if x.Count != y.Count {
+			return x.Count > y.Count
+		}
+		if x.Text != y.Text {
+			return x.Text < y.Text
+		}
+		return x.Chain < y.Chain
+	})
+	if len(s.Examples) > 8 {
+		s.Examples = s.Examples[:8]
+	}
+	s.examples = nil
 }

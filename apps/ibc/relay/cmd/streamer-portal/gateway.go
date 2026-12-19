@@ -47,12 +47,13 @@ func feedClient(f Feed) (*http.Client, error) {
 }
 
 type Bridge struct {
-	ExecutionRPC string `json:"execution_rpc,omitempty"`
-	Chain        string `json:"chain"`
-	RPC          string `json:"rpc"`
-	Observer     string `json:"observer"`
-	TLS          string `json:"tls"`
-	Races        []int  `json:"races"`
+	HistoricalSamples bool   `json:"historical_memo_samples,omitempty"`
+	ExecutionRPC      string `json:"execution_rpc,omitempty"`
+	Chain             string `json:"chain"`
+	RPC               string `json:"rpc"`
+	Observer          string `json:"observer"`
+	TLS               string `json:"tls"`
+	Races             []int  `json:"races"`
 }
 
 // The reader-side bridge is a separate process. Only named read methods and

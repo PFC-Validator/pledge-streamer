@@ -238,6 +238,7 @@ type raceInput struct {
 			CommitMS int64  `json:"estimated_commit_ms,omitempty"`
 			Index    *int   `json:"tx_index,omitempty"`
 			Memo     string `json:"relay_memo,omitempty"`
+			Sample   string `json:"rpc_memo_sample,omitempty"`
 			Height   int64  `json:"height"`
 			Signer   string `json:"event_signer"`
 			Gap      string `json:"gap"`
@@ -255,12 +256,12 @@ func (a *Analytics) race(in raceInput) {
 		if !ok || w.Gap != "" || w.Height < 1 || !addressPattern.MatchString(w.Signer) {
 			continue
 		}
-		var signer, memo *string
+		var signer, memo, sample *string
 		switch {
 		case r.Kind == "recv" && k.Destination == in.Chain && v.Packet.RecvHeight == w.Height:
-			signer, memo = &v.Packet.RecvSigner, &v.Packet.RecvMemo
+			signer, memo, sample = &v.Packet.RecvSigner, &v.Packet.RecvMemo, &v.Packet.RecvSample
 		case r.Kind == "ack" && k.Source == in.Chain && v.Packet.AckHeight == w.Height:
-			signer, memo = &v.Packet.AckSigner, &v.Packet.AckMemo
+			signer, memo, sample = &v.Packet.AckSigner, &v.Packet.AckMemo, &v.Packet.AckSample
 		default:
 			continue
 		}
@@ -269,10 +270,15 @@ func (a *Analytics) race(in raceInput) {
 			*signer = w.Signer
 		} else if *signer != w.Signer {
 			*signer = "!"
-			*memo = ""
+			*memo, *sample = "", ""
 		}
 		if *signer == w.Signer && *memo == "" && w.Index != nil && *w.Index >= 0 {
 			*memo = cleanMemo(w.Memo)
+			if *memo != "" {
+				*sample = ""
+			} else if *sample == "" {
+				*sample = cleanMemo(w.Sample)
+			}
 		}
 		if v == before {
 			continue

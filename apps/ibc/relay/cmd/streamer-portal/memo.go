@@ -30,10 +30,12 @@ type memoKey struct {
 	kind, signer, src, dst, sequence string
 }
 type memoResult struct {
-	value string
-	until time.Time
+	sample string
+	value  string
+	until  time.Time
 }
 type memoReader struct {
+	samples              bool
 	chain, local, blocks string
 	client               *http.Client
 	mu                   sync.Mutex
@@ -49,7 +51,10 @@ func newMemoReader(b Bridge, c *http.Client) (*memoReader, error) {
 		}
 		blocks = b.ExecutionRPC
 	}
-	return &memoReader{chain: b.Chain, local: b.RPC, blocks: blocks, client: c, cache: make(map[memoKey]memoResult)}, nil
+	if b.HistoricalSamples && b.ExecutionRPC == "" {
+		return nil, errors.New("historical memo samples need a configured HTTPS execution_rpc")
+	}
+	return &memoReader{samples: b.HistoricalSamples, chain: b.Chain, local: b.RPC, blocks: blocks, client: c, cache: make(map[memoKey]memoResult)}, nil
 }
 
 func cleanMemo(s string) string {
@@ -134,18 +139,19 @@ func (m *memoReader) read(ctx context.Context, origin, method string, height int
 	return e == nil && len(data) <= maxBytes && json.Unmarshal(data, &reply) == nil && len(reply.Error) == 0 && cjson.Unmarshal(reply.Result, out) == nil
 }
 
-func (m *memoReader) verified(ctx context.Context, h int64) cm.Txs {
+func (m *memoReader) transactions(ctx context.Context, h int64) (cm.Txs, bool) {
 	var commit struct {
 		Signed struct {
 			Header cm.Header `json:"header"`
 		} `json:"signed_header"`
 	}
-	if !m.read(ctx, m.local, "commit", h, &commit) {
-		return nil
+	local := m.read(ctx, m.local, "commit", h, &commit)
+	if !local && !m.samples {
+		return nil, false
 	}
 	header := commit.Signed.Header
-	if header.Height != h || header.ChainID != m.chain || len(header.DataHash) != 32 || len(header.Hash()) != 32 {
-		return nil
+	if local && (header.Height != h || header.ChainID != m.chain || len(header.DataHash) != 32 || len(header.Hash()) != 32) {
+		return nil, false
 	}
 	var b struct {
 		Block struct {
@@ -153,15 +159,25 @@ func (m *memoReader) verified(ctx context.Context, h int64) cm.Txs {
 			Data   cm.Data   `json:"data"`
 		} `json:"block"`
 	}
-	if !m.read(ctx, m.blocks, "block", h, &b) || !bytes.Equal(header.Hash(), b.Block.Header.Hash()) || !bytes.Equal(header.DataHash, b.Block.Data.Txs.Hash()) {
-		return nil
+	if !m.read(ctx, m.blocks, "block", h, &b) {
+		return nil, false
 	}
-	return b.Block.Data.Txs
+	remote := b.Block.Header
+	if remote.Height != h || remote.ChainID != m.chain || len(remote.DataHash) != 32 || !bytes.Equal(remote.DataHash, b.Block.Data.Txs.Hash()) {
+		return nil, false
+	}
+	if local && !bytes.Equal(header.Hash(), remote.Hash()) {
+		return nil, false
+	}
+	// The RPC's own data hash establishes internal consistency only. Without
+	// the Streamer header these strings are examples, never software evidence.
+	return b.Block.Data.Txs, local
 }
 
 func (m *memoReader) attach(ctx context.Context, in *raceInput) {
 	for i := range in.Rows {
 		in.Rows[i].Winner.Memo = ""
+		in.Rows[i].Winner.Sample = ""
 	}
 	if !m.mu.TryLock() {
 		return
@@ -181,6 +197,7 @@ func (m *memoReader) attach(ctx context.Context, in *raceInput) {
 		k := memoKey{w.Height, *w.Index, r.Kind, w.Signer, r.Source.Channel, r.Destination.Channel, r.Sequence}
 		if hit, ok := m.cache[k]; ok && now.Before(hit.until) {
 			in.Rows[i].Winner.Memo = hit.value
+			in.Rows[i].Winner.Sample = hit.sample
 			continue
 		}
 		if pending[k.height] == nil {
@@ -199,9 +216,9 @@ func (m *memoReader) attach(ctx context.Context, in *raceInput) {
 		if ctx.Err() != nil {
 			break
 		}
-		txs := m.verified(ctx, h)
+		txs, verified := m.transactions(ctx, h)
 		until := now.Add(12 * time.Hour)
-		if txs == nil {
+		if txs == nil || !verified {
 			until = now.Add(10 * time.Minute)
 		}
 		for k, rows := range pending[h] {
@@ -219,9 +236,14 @@ func (m *memoReader) attach(ctx context.Context, in *raceInput) {
 					break
 				}
 			}
-			m.cache[k] = memoResult{memo, until}
+			var sample string
+			if !verified {
+				sample, memo = memo, ""
+			}
+			m.cache[k] = memoResult{value: memo, until: until, sample: sample}
 			for _, i := range rows {
 				in.Rows[i].Winner.Memo = memo
+				in.Rows[i].Winner.Sample = sample
 			}
 		}
 	}
