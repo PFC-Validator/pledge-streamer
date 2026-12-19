@@ -104,7 +104,31 @@ func (n *raceSource) ABCIQueryWithOptions(ctx context.Context, path string, k cb
 		stage = "client_state"
 	}
 	return timedRead(&n.raceReads, stage, fmt.Sprintf("%s:%d:%t:%x", path, o.Height, o.Prove, []byte(k)), func() (*core.ResultABCIQuery, error) {
-		return n.Source.ABCIQueryWithOptions(ctx, path, k, o)
+		// Comet can publish the target header before the application can
+		// serve that height. Never cache a speculative failed store read.
+		// Keep the requested height fixed. Leave proof and source reads alone.
+		for attempt := 0; ; attempt++ {
+			r, err := n.Source.ABCIQueryWithOptions(ctx, path, k, o)
+			if err != nil || n.name != "target" || path != "/store/ibc/key" || o.Height <= 0 || o.Prove {
+				return r, err
+			}
+			if r == nil {
+				return nil, errors.New("empty target store response")
+			}
+			if r.Response.Code == 0 && r.Response.Height == o.Height {
+				return r, nil
+			}
+			if attempt == 3 {
+				return nil, fmt.Errorf("target IBC store query failed at height %d (response height %d, code %d)", o.Height, r.Response.Height, r.Response.Code)
+			}
+			start := time.Now()
+			select {
+			case <-ctx.Done():
+				return nil, ctx.Err()
+			case <-time.After((25 * time.Millisecond) << attempt):
+				n.trace.add("target_store_retry", start)
+			}
+		}
 	})
 }
 
