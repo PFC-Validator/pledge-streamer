@@ -78,9 +78,40 @@ func seedDemo(a *Analytics, c portalConfig) {
 
 	a.mu.Lock()
 	defer a.mu.Unlock()
+	seedDiscovery(a, now)
 	for k, v := range a.history {
 		v.Packet.RecvMemo = memos[v.Packet.RecvSigner]
 		v.Packet.AckMemo = memos[v.Packet.AckSigner]
 		a.history[k] = v
+	}
+}
+
+// Synthetic discovery stays separate from the configured transfer routes.
+func seedDiscovery(a *Analytics, now int64) {
+	for i, peer := range []string{"cosmoshub-4", "noble-1", "stride-1", "axelar-dojo-1", "unknown", "kaiyo-1"} {
+		local := []string{"osmosis-1", "phoenix-1", "injective-1", "secret-4", "osmosis-1", "osmosis-1"}[i]
+		a.discovery.names[peer] = []string{"Cosmos Hub", "Noble", "Stride", "Axelar", "Unidentified", "Kujira"}[i]
+		for _, out := range []bool{true, false} {
+			p := discoveredPath{packetPath: packetPath{local, peer, "channel-" + strconv.Itoa(900+i), "channel-" + strconv.Itoa(800+i)}, SourcePort: "transfer", DestinationPort: "transfer"}
+			if !out {
+				p.Source, p.Destination = p.Destination, p.Source
+				p.SourceChannel, p.DestinationChannel = p.DestinationChannel, p.SourceChannel
+			}
+			rows := map[uint64]packetTimes{}
+			for j := 1; j <= 180/(i+1); j++ {
+				t := now - int64(j*120000+i*1000)
+				if out {
+					rows[uint64(j)] = packetTimes{Send: t, Ack: t + 7500 + int64(j*30)}
+				} else {
+					rows[uint64(j)] = packetTimes{Recv: t, Written: t}
+				}
+			}
+			a.discovery.packets[p] = rows
+			a.discovery.count += len(rows)
+		}
+	}
+	for chain, h := range a.health {
+		h.discoveryHealth = discoveryHealth{Status: "fresh", Seen: now, Height: h.Height}
+		a.health[chain] = h
 	}
 }

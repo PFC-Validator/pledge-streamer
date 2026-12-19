@@ -1,4 +1,4 @@
-// Package ibc observes classic ICS-20 packets on committed Streamer feeds.
+// Package ibc observes classic IBC packets on committed Streamer feeds.
 // It neither constructs messages nor accesses keys, remote nodes or packet data.
 package ibc
 
@@ -54,15 +54,16 @@ type Snapshot struct {
 	Evicted  int64   `json:"evicted_events"`
 }
 type Observer struct {
-	peers map[End]End
-	mu    sync.RWMutex
-	s     Snapshot
+	peers     map[End]End
+	mu        sync.RWMutex
+	s         Snapshot
+	discovery Discovery
 }
 
 var chainID = regexp.MustCompile(`^[A-Za-z0-9._-]{1,64}$`)
 var channelID = regexp.MustCompile(`^channel-(0|[1-9][0-9]{0,19})$`)
 
-// NewUnpaired tracks committed heights without accepting packet events.
+// NewUnpaired tracks heights and discovery without producing relay hints.
 // Keep New strict so missing routes never silently disable packet processing.
 func NewUnpaired(chain string) (*Observer, error) {
 	if !chainID.MatchString(chain) {
@@ -100,7 +101,7 @@ type abciEvent struct {
 	Attributes []struct{ Key, Value string }
 }
 
-func (o *Observer) packet(e abciEvent, c Clock) (Event, bool) {
+func (o *Observer) packet(e abciEvent, c Clock, batch *Discovery) (Event, bool) {
 	dest := e.Type == Receive || e.Type == WriteAck
 	if !dest && e.Type != Send && e.Type != Acknowledge && e.Type != Timeout {
 		return Event{}, false
@@ -115,9 +116,6 @@ func (o *Observer) packet(e abciEvent, c Clock) (Event, bool) {
 			v[a.Key] = a.Value
 		}
 	}
-	if v["packet_src_port"] != "transfer" || v["packet_dst_port"] != "transfer" {
-		return Event{}, false
-	}
 	seq := v["packet_sequence"]
 	n, err := strconv.ParseUint(seq, 10, 64)
 	if err != nil || n == 0 || strconv.FormatUint(n, 10) != seq {
@@ -129,7 +127,8 @@ func (o *Observer) packet(e abciEvent, c Clock) (Event, bool) {
 	}
 	local := End{o.s.Chain, src}
 	remote, ok := o.peers[local]
-	if !ok || remote.Channel != dst {
+	if !ok || remote.Channel != dst || v["packet_src_port"] != "transfer" || v["packet_dst_port"] != "transfer" {
+		batch.add(e.Type, v, c)
 		return Event{}, false
 	}
 	if dest {
@@ -157,7 +156,7 @@ func (o *Observer) packet(e abciEvent, c Clock) (Event, bool) {
 	return out, true
 }
 
-func (o *Observer) parse(clock Clock, raw json.RawMessage) ([]Event, bool) {
+func (o *Observer) parse(clock Clock, raw json.RawMessage, batch *Discovery) ([]Event, bool) {
 	if len(raw) > 8<<20 {
 		return nil, false
 	}
@@ -182,7 +181,7 @@ func (o *Observer) parse(clock Clock, raw json.RawMessage) ([]Event, bool) {
 			if json.Unmarshal(item, &e) != nil {
 				return false
 			}
-			if x, ok := o.packet(e, clock); ok {
+			if x, ok := o.packet(e, clock, batch); ok {
 				if len(events) >= MaxEvents {
 					return false
 				}
@@ -209,7 +208,8 @@ func (o *Observer) Observe(chain string, height int64, source string, at time.Ti
 		return
 	}
 	c := Clock{height, at.UnixMilli()}
-	events, ok := o.parse(c, raw)
+	var batch Discovery
+	events, ok := o.parse(c, raw, &batch)
 	o.mu.Lock()
 	defer o.mu.Unlock()
 	s := &o.s
@@ -232,6 +232,7 @@ func (o *Observer) Observe(chain string, height int64, source string, at time.Ti
 		s.Blocks = s.Blocks[1:]
 	}
 	s.Blocks = append(s.Blocks, c)
+	o.discovery.merge(batch, s.Blocks[0].Height)
 	s.Events = append(s.Events, events...)
 	for len(s.Events) > MaxEvents || len(s.Events) > 0 && s.Events[0].Height < s.Blocks[0].Height {
 		s.Events = s.Events[1:]
@@ -251,6 +252,7 @@ func (o *Observer) Register(m *http.ServeMux) {
 	if o == nil {
 		return
 	}
+	o.RegisterDiscovery(m)
 	m.HandleFunc("GET /ibc/observations", func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
 		w.Header().Set("Cache-Control", "no-store")
@@ -281,5 +283,7 @@ func (o *Observer) Restore(s Snapshot, cursor int64) error {
 	s.Blocks = append([]Clock(nil), s.Blocks...)
 	s.Events = append([]Event(nil), s.Events...)
 	o.s = s
+	// The active checkpoint predates discovery and contains no passive events.
+	o.discovery = Discovery{DroppedThrough: cursor}
 	return nil
 }

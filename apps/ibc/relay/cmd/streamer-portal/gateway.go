@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"github.com/PFC-Validator/pledge-streamer/apps/ibc"
 	"github.com/PFC-Validator/pledge-streamer/apps/ibc/relay"
 	"net"
 	"net/http"
@@ -47,6 +48,7 @@ func feedClient(f Feed) (*http.Client, error) {
 }
 
 type Bridge struct {
+	LocalDiscovery    bool   `json:"local_discovery,omitempty"`
 	HistoricalSamples bool   `json:"historical_memo_samples,omitempty"`
 	ExecutionRPC      string `json:"execution_rpc,omitempty"`
 	Chain             string `json:"chain"`
@@ -59,13 +61,24 @@ type Bridge struct {
 // The reader-side bridge is a separate process. Only named read methods and
 // explicitly configured local history ports are reachable.
 func bridgeHandler(b Bridge) (http.Handler, error) {
-	reader, e := relay.PortalReader(b.Chain, b.RPC, b.Observer)
+	mux := http.NewServeMux()
+	client, _ := feedClient(Feed{})
+	var tap func(ibc.Snapshot)
+	if b.LocalDiscovery {
+		d, err := newLocalDiscovery(b.Chain, b.RPC, client)
+		if err != nil {
+			return nil, err
+		}
+		d.obs.RegisterDiscovery(mux)
+		tap = d.offer
+	} else {
+		mux.HandleFunc("GET /ibc/discovery", proxyDiscovery(b, client))
+	}
+	reader, e := relay.PortalReaderWithTap(b.Chain, b.RPC, b.Observer, tap)
 	if e != nil {
 		return nil, e
 	}
-	mux := http.NewServeMux()
 	mux.Handle("/", reader)
-	client, _ := feedClient(Feed{})
 	memos, err := newMemoReader(b, client)
 	if err != nil {
 		return nil, err

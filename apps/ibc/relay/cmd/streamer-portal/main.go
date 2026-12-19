@@ -15,6 +15,7 @@ import (
 	"net/url"
 	"os"
 	"os/signal"
+	"regexp"
 	"strings"
 	"syscall"
 	"time"
@@ -24,6 +25,8 @@ import (
 
 //go:embed web/*
 var assets embed.FS
+
+var logoPath = regexp.MustCompile(`^/logos/[a-f0-9]{16}\.(png|svg)$`)
 
 type WalletChain struct {
 	ID         string        `json:"id"`
@@ -43,13 +46,14 @@ type WalletRoute struct {
 	Channel     string `json:"channel"`
 }
 type portalConfig struct {
-	Environment string                  `json:"environment"`
-	Feeds       []Feed                  `json:"feeds"`
-	History     string                  `json:"history"`
-	Chains      []WalletChain           `json:"chains"`
-	Routes      []ibc.Route             `json:"routes"`
-	Recovery    map[string]RecoveryNode `json:"recovery"`
-	Bridge      *Bridge                 `json:"bridge"`
+	Counterparties []counterparty          `json:"counterparties,omitempty"`
+	Environment    string                  `json:"environment"`
+	Feeds          []Feed                  `json:"feeds"`
+	History        string                  `json:"history"`
+	Chains         []WalletChain           `json:"chains"`
+	Routes         []ibc.Route             `json:"routes"`
+	Recovery       map[string]RecoveryNode `json:"recovery"`
+	Bridge         *Bridge                 `json:"bridge"`
 }
 
 func portal(ctx context.Context, c portalConfig, demo bool) (http.Handler, error) {
@@ -110,6 +114,14 @@ func portal(ctx context.Context, c portalConfig, demo bool) (http.Handler, error
 		return nil, e
 	}
 	a.setRoutes(c.Routes)
+	if e := a.setCounterparties(c.Counterparties); e != nil {
+		return nil, e
+	}
+	if !demo {
+		if e := a.loadDiscovery(); e != nil {
+			return nil, e
+		}
+	}
 	mux := http.NewServeMux()
 	var recoverable []string
 	if demo {
@@ -146,7 +158,11 @@ func portal(ctx context.Context, c portalConfig, demo bool) (http.Handler, error
 	web, _ := fs.Sub(assets, "web")
 	files := http.FileServer(http.FS(web))
 	mux.HandleFunc("GET /", func(w http.ResponseWriter, r *http.Request) {
-		if r.URL.Path != "/" && strings.Contains(r.URL.Path[1:], "/") {
+		if logoPath.MatchString(r.URL.Path) {
+			w.Header().Set("Content-Security-Policy", "default-src 'none'; style-src 'unsafe-inline'; sandbox")
+			// Bundled logos have content-addressed names.
+			w.Header().Set("Cache-Control", "public, max-age=31536000, immutable")
+		} else if r.URL.Path == "/logos" || (r.URL.Path != "/" && strings.Contains(r.URL.Path[1:], "/")) {
 			http.NotFound(w, r)
 			return
 		}

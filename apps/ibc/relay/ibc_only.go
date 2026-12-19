@@ -12,6 +12,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -156,6 +157,28 @@ func (o *onlyReader) snapshot(context.Context) (ibc.Snapshot, error) {
 	snap.Blocks = append([]ibc.Clock{}, snap.Blocks...)
 	snap.Events = append([]ibc.Event{}, snap.Events...)
 	return snap, nil
+}
+
+func (o *onlyReader) discovery(w http.ResponseWriter, r *http.Request) {
+	var after int64
+	if q := r.URL.Query().Get("after"); q != "" {
+		v, err := strconv.ParseInt(q, 10, 64)
+		if err != nil || v < 0 {
+			http.Error(w, "invalid height", 400)
+			return
+		}
+		after = v
+	}
+	d := o.observer.Discovery(after)
+	// Results at H are checked with the header at H+1. An observer may be
+	// ahead while the sync loop writes its checkpoint. Never publish that tip.
+	if !o.ready() || o.cfg.IBCOnly.ProofOnly || d.Height != o.state().Height-1 {
+		http.Error(w, "verified source not ready", 503)
+		return
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.Header().Set("Cache-Control", "no-store")
+	_ = json.NewEncoder(w).Encode(d)
 }
 
 func (o *onlyReader) restore() error {
@@ -750,6 +773,10 @@ func runObserver(ctx context.Context, c Config, notify func(ibc.Snapshot), trans
 		}
 		w.WriteHeader(204)
 	})
+	if !c.IBCOnly.ProofOnly {
+		// Loopback only. The mesh and relay snapshot never carry discovery.
+		mux.HandleFunc("GET /ibc/discovery", o.discovery)
+	}
 	mux.Handle("/", readOnlyHandler(o, o.snapshot, true))
 	u, _ := url.Parse(c.RPC)
 	srv := &http.Server{Addr: u.Host, Handler: mux, ReadHeaderTimeout: 3 * time.Second, ReadTimeout: 5 * time.Second, WriteTimeout: 15 * time.Second, IdleTimeout: 30 * time.Second}
