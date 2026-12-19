@@ -22,6 +22,20 @@ func demoConfig() portalConfig {
 
 // Demo observations are synthetic and never share the persistent history.
 func seedDemo(a *Analytics, c portalConfig) {
+	operators := []struct{ signer, memo string }{
+		{"Northstar", "Northstar | Hermes v1.10.0"},
+		{"Aurora", "Aurora | Streamer"},
+		{"Beacon", "Beacon | rly(v2.6.0)"},
+		{"Orion", "Orion | ts-relayer"},
+		{"Polaris", "Polaris | Union Voyager"},
+		{"Farpoint", ""},
+		{"Helix", "Hermes v1.10.0"},
+		{"Zenith", "Hermes v1.10.0"},
+	}
+	memos := map[string]string{}
+	for _, op := range operators {
+		memos[op.signer] = op.memo
+	}
 	rng := rand.New(rand.NewSource(1219))
 	now := time.Now().UnixMilli()
 	for i := 21000; i >= 0; i-- {
@@ -43,7 +57,7 @@ func seedDemo(a *Analytics, c portalConfig) {
 			}
 			signer := ""
 			if k == ibc.Receive || k == ibc.Acknowledge {
-				signer = []string{"Northstar", "Aurora", "Beacon", "Orion", "Polaris"}[rng.Intn(5)]
+				signer = operators[int(math.Pow(rng.Float64(), 1.65)*float64(len(operators)))].signer
 			}
 			a.demoAdd(chain, ibc.Event{Kind: k, Src: r.A, Dst: r.B, Sequence: strconv.Itoa(783210 - i), Seen: ms, Height: ms / 1000}, signer)
 		}
@@ -60,5 +74,13 @@ func seedDemo(a *Analytics, c portalConfig) {
 		if i%97 != 3 {
 			event(ibc.Acknowledge, r.A.Chain, ack)
 		}
+	}
+
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	for k, v := range a.history {
+		v.Packet.RecvMemo = memos[v.Packet.RecvSigner]
+		v.Packet.AckMemo = memos[v.Packet.AckSigner]
+		a.history[k] = v
 	}
 }

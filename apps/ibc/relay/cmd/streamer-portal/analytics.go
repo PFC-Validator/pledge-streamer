@@ -34,6 +34,10 @@ type packet struct {
 	Acknowledged   int64  `json:"ack_ms"`
 	Timeout        int64  `json:"timeout_ms"`
 	Result         string `json:"ack_result"`
+	RecvEstimated  bool   `json:"recv_estimated,omitempty"`
+	AckEstimated   bool   `json:"ack_estimated,omitempty"`
+	RecvMemo       string `json:"recv_memo"`
+	AckMemo        string `json:"ack_memo"`
 	RecvSigner     string `json:"recv_signer"`
 	AckSigner      string `json:"ack_signer"`
 	Receive        *int64 `json:"receive"`
@@ -53,6 +57,12 @@ func (p *packet) measure() {
 	p.Receive = elapsed(p.Send, p.Recv)
 	p.Ack = elapsed(p.Written, p.Acknowledged)
 	p.Roundtrip = elapsed(p.Send, p.Acknowledged)
+	if p.RecvEstimated {
+		p.Receive = nil
+	}
+	if p.AckEstimated {
+		p.Ack, p.Roundtrip = nil, nil
+	}
 }
 
 type legStats struct {
@@ -160,16 +170,21 @@ func (s signerIndex) list() []*signerScore {
 }
 
 type pathScore struct {
+	attribution
 	packetPath
 	rollup
 	Relayers []*signerScore `json:"relayers"`
 	signers  signerIndex
 }
 type chainScore struct {
-	Chain string `json:"chain"`
+	attribution
+	Relayers []*signerScore `json:"relayers"`
+	signers  signerIndex
+	Chain    string `json:"chain"`
 	rollup
 }
 type analyticsReport struct {
+	attribution
 	Generated    int64          `json:"generated_ms"`
 	Window       int64          `json:"window_ms"`
 	Feeds        []feedHealth   `json:"feeds"`
@@ -202,7 +217,7 @@ func (a *Analytics) report(now, window int64, source, destination string) analyt
 			h.Status = "stale"
 		}
 		report.Feeds = append(report.Feeds, h)
-		row := &chainScore{Chain: f.Chain}
+		row := &chainScore{Chain: f.Chain, signers: signerIndex{}}
 		row.init(begin, width)
 		chains[f.Chain] = row
 		report.Chains = append(report.Chains, row)
@@ -222,10 +237,10 @@ func (a *Analytics) report(now, window int64, source, destination string) analyt
 		}
 		p := entry.Packet
 		if p.RecvSigner == "!" {
-			p.RecvSigner = ""
+			p.RecvSigner, p.RecvMemo = "", ""
 		}
 		if p.AckSigner == "!" {
-			p.AckSigner = ""
+			p.AckSigner, p.AckMemo = "", ""
 		}
 		if source != "" && p.Source != source || destination != "" && p.Destination != destination {
 			continue
@@ -266,26 +281,36 @@ func (a *Analytics) report(now, window int64, source, destination string) analyt
 				s.Roundtrip.add(p.Roundtrip)
 			}
 		})
-		for _, idx := range []signerIndex{signers, path.signers} {
-			if p.Recv > begin {
-				idx.add(p.Destination, p.RecvSigner, false, p.Receive)
+		credit := func(at int64, chain, signer, memo string, ack bool, value *int64) {
+			if at <= begin || at <= 0 || signer == "" {
+				return
 			}
-			if p.Acknowledged > begin {
-				idx.add(p.Source, p.AckSigner, true, p.Ack)
+			signers.add(chain, signer, ack, value)
+			path.signers.add(chain, signer, ack, value)
+			chains[chain].signers.add(chain, signer, ack, value)
+			key, software, generic := classifyMemo(chain, signer, memo)
+			for _, board := range []*attribution{&report.attribution, &path.attribution, &chains[chain].attribution} {
+				board.credit(p.packetPath, walletID{chain, signer}, key, software, generic, ack, value)
 			}
 		}
+		credit(p.Recv, p.Destination, p.RecvSigner, p.RecvMemo, false, p.Receive)
+		credit(p.Acknowledged, p.Source, p.AckSigner, p.AckMemo, true, p.Ack)
 	}
 	total.finish()
 	report.Total = total.stats
 	report.Series = total.Series
 	for _, row := range report.Chains {
+		row.Relayers = row.signers.list()
 		row.finish()
+		row.attribution.finalize()
 	}
 	for _, row := range report.Paths {
 		row.finish()
+		row.attribution.finalize()
 		row.Relayers = row.signers.list()
 	}
 	report.Relayers = signers.list()
+	report.attribution.finalize()
 	sort.Slice(report.Paths, func(i, j int) bool {
 		return fmt.Sprint(report.Paths[i].packetPath) < fmt.Sprint(report.Paths[j].packetPath)
 	})

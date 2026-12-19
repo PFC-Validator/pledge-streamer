@@ -24,6 +24,14 @@ Each leg counts in its completion window. Start events can fall before the windo
 
 The clocks belong to readers. Synchronize them. A result includes consensus and observation delay. It cannot tell you how long the signer took or how far a losing relayer was behind. Missing acknowledgements alone do not establish timeouts.
 
+## Identifying active relayers
+
+The software panel shows the share of attributed receive and acknowledgement legs in the current window. Select software to inspect where it ran. The classifier recognizes Hermes, Go relayer, Streamer and selected other labels. Ambiguous, missing or unrecognized software stays unknown. A memo is a self-reported label, not proof of ownership or a software attestation.
+
+The active estimate counts each chain and signing address once and groups wallets that each use the same single distinctive memo. Wallets with conflicting distinctive labels, only a generic client string or no memo remain separate. The leaderboard can instead display exact trimmed memo groups or individual wallets. A wallet can appear in multiple memo rows. Race winners with a signer, transaction index and estimated commit time can extend the activity history beyond the reader window. These estimates never contribute to latency samples.
+
+The bridge selects transactions by the retained winning height and index, checks the block against the local committed header and matches the packet, leg and signer. It reads transaction memos from relay batches only. Transfer memos and packet contents are excluded. For a reader without block access set an explicit HTTPS `bridge.execution_rpc`. Missing verified headers leave memos unavailable. The portal stores the matched label with the packet.
+
 ## Connected operation
 
 The portal polls bounded Streamer observation and race feeds through dedicated mTLS bridges. Each bridge runs beside its reader. It exposes typed read operations for proof preparation and the configured feeds. Only loopback can use plain HTTP. Provision separate client and server identities. Keep the internal bridges private.
@@ -47,7 +55,7 @@ Keplr or Leap signs in the browser. Transfers use the configured native asset. C
 ```sh
 GOWORK=off go test -race .
 GOWORK=off go test -tags ibcsim .
-node --test wallet_test.mjs visuals_test.mjs
+node --test *_test.mjs
 ```
 
 In the demo, sort receive latency and ack volume independently. Switch to a different percentile. Open a chain, select a route, reverse direction and inspect a sequence. Verify that demo transfers cannot be signed. With a connected test profile, interrupt one feed and confirm the chain stays visible with a warning and affected wallet actions are blocked.

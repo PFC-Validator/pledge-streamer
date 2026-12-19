@@ -1,3 +1,7 @@
+import { softwarePanel, softwareDetails, identityDetails, rankLabel } from './software.js'
+let grouping = 'groups',
+  currentScope,
+  ranked
 import {
   esc,
   fmt,
@@ -101,14 +105,15 @@ function board(kind, rows, title, toggle = false) {
   const sorted = [...rows].sort((a, b) =>
     value(a) == null ? Number(value(b) != null) : value(b) == null ? -1 : (value(a) - value(b)) * order,
   )
-  const max = Object.fromEntries(legs.map((l) => [l, Math.max(1, ...rows.map((r) => r[l].count))]))
+  if (signer) ranked = sorted
+  const max = Object.fromEntries(legs.map((l) => [l, Math.max(1, ...rows.map((r) => r[l]?.count ?? 0))]))
   const count = (r, l, i) =>
     `<td><span class="barval"><i style="--tint:${inks[i]};--w:${(r[l].count / max[l]) * 100}%"></i>${fmt(r[l].count)}</span></td>`
   const ms = (r, l) => `<td title="${fmt(r[l].samples)} latency samples">${dur(r[l][metric])}</td>`
-  return `<section class="panel board"><div class="heading"><h2>${title}</h2>${toggle ? buttons(tabs, kind, 'tab', 'tabs') : ''}</div>
+  return `<section class="panel board"><div class="heading"><h2>${title}</h2>${toggle ? buttons(tabs, kind, 'tab', 'tabs') : signer ? buttons({ groups: 'Memo', relayers: 'Wallet' }, grouping, 'grouping') : ''}</div>
  ${
    rows.length
-     ? `<div class="scroll" tabindex="0"><table><thead><tr>${signer ? '<th>#</th>' : ''}<th class="left">${path ? 'Route' : signer ? 'Relayer / chain' : 'Chain'}</th>
+     ? `<div class="scroll" tabindex="0"><table><thead><tr>${signer ? '<th>#</th>' : ''}<th class="left">${path ? 'Route' : signer ? (grouping === 'groups' ? 'Memo / wallets' : 'Wallet / chain') : 'Chain'}</th>
  ${Object.entries(headers)
    .map(
      ([k, h]) =>
@@ -119,16 +124,14 @@ function board(kind, rows, title, toggle = false) {
    .map((r, i) => {
      const url = path ? href(r) : '#chain/' + encodeURIComponent(r.chain)
      const status = feed(r.chain)?.status
-     return `<tr>${signer ? `<td class="rank">${String(i + 1).padStart(2, '0')}</td>` : ''}<td class="left">${signer ? `<button class="flat" data-action="signer" data-val="${esc(r.signer)}">${short(r.signer)}</button><br><small>${name(r.chain)}</small>` : `<a href="${url}">${path ? pair(r) : coin(r.chain)}</a>${path ? '<small>' + esc(r.source_channel) + '</small>' : status !== 'fresh' ? '<small class="gold">' + esc(status) + '</small>' : ''}`}</td>
+     return `<tr>${signer ? `<td class="rank">${String(i + 1).padStart(2, '0')}</td>` : ''}<td class="left">${signer ? rankLabel(r, i, name) : `<a href="${url}">${path ? pair(r) : coin(r.chain)}</a>${path ? '<small>' + esc(r.source_channel) + '</small>' : status !== 'fresh' ? '<small class="gold">' + esc(status) + '</small>' : ''}`}</td>
  ${count(r, 'receive', 0)}${ms(r, 'receive')}${count(r, 'ack', 1)}${ms(r, 'ack')}
  ${signer ? '' : ms(r, 'roundtrip') + `<td>${spark(r.series, tint(r.chain || r.source), metric)}</td><td><a class="muted" href="${url}" aria-label="View details">${icon('chev')}</a></td>`}</tr>`
    })
    .join('')}</tbody></table></div>`
-     : '<p class="blank">No ' +
-       (signer ? 'attributed winners' : 'observations') +
-       ' in this window.</p>'
+     : '<p class="blank">No ' + (signer ? 'attributed winners' : 'observations') + ' in this window.</p>'
  }
- <div class="caption"><span>${signer ? 'Only legs with an observed signer are ranked.' : path ? 'Each route follows the original send direction. Acks return to the source.' : 'Receives count on the destination. Acks and round trips count on the source.'}</span><button class="link" data-action="method">Measurement guide</button></div></section>`
+ <div class="caption"><span>${signer ? 'Memos are self-reported. Shared or changing memos can merge or split operators. Select a row label for details.' : path ? 'Each route follows the original send direction. Acks return to the source.' : 'Receives count on the destination. Acks and round trips count on the source.'}</span><button class="link" data-action="method">Measurement guide</button></div></section>`
 }
 const motion = matchMedia('(prefers-reduced-motion: reduce)')
 motion.addEventListener('change', () => {
@@ -155,6 +158,8 @@ function packets() {
       name(p.destination),
       p.recv_signer,
       p.ack_signer,
+      p.recv_memo,
+      p.ack_memo,
       p.source_channel,
     ]
       .join(' ')
@@ -162,7 +167,7 @@ function packets() {
       .includes(query.toLowerCase()),
   )
   page = Math.max(0, Math.min(page, Math.ceil(rows.length / 12) - 1))
-  return `<section class="panel board"><div class="heading"><h2>Recent packets</h2><input value="${esc(query)}" class="search" type="search" aria-label="Filter recent packets" placeholder="Sequence, chain or signer"></div><div id="results">
+  return `<section class="panel board"><div class="heading"><h2>Recent packets</h2><input value="${esc(query)}" class="search" type="search" aria-label="Filter recent packets" placeholder="Sequence, chain, signer or memo"></div><div id="results">
  <div class="scroll"><table><thead><tr><th>Sequence</th><th class="left">Route</th><th>Receive</th><th>Received by</th><th>Ack</th><th>Ack by</th><th>Round trip</th><th>Last event</th></tr></thead><tbody>
  ${rows
    .slice(page * 12, page * 12 + 12)
@@ -195,8 +200,8 @@ function inspect(p) {
   open(
     'Packet #' + p.sequence,
     `<a href="${href(p)}">${pair(p)}</a><small>${esc(p.source_channel)} → ${esc(p.destination_channel)}</small>
- ${step('Send', when(p.send_ms))}${step('Receive · ' + dur(p.receive), when(p.recv_ms))}${step('Receive signer', esc(p.recv_signer) || 'Unknown')}
- ${step('Ack written', when(p.write_ack_ms))}${step('Ack · ' + dur(p.ack), when(p.ack_ms))}${step('Ack signer', esc(p.ack_signer) || 'Unknown')}
+ ${step('Send', when(p.send_ms))}${step('Receive · ' + dur(p.receive), when(p.recv_ms) + (p.recv_estimated ? '<br><small class="gold">Estimated commit time</small>' : ''))}${step('Receive signer', esc(p.recv_signer) || 'Unknown')}${p.recv_memo ? step('Memo', '<bdi>' + esc(p.recv_memo) + '</bdi>') : ''}
+ ${step('Ack written', when(p.write_ack_ms))}${step('Ack · ' + dur(p.ack), when(p.ack_ms) + (p.ack_estimated ? '<br><small class="gold">Estimated commit time</small>' : ''))}${step('Ack signer', esc(p.ack_signer) || 'Unknown')}${p.ack_memo ? step('Memo', '<bdi>' + esc(p.ack_memo) + '</bdi>') : ''}
  ${step('Round trip', dur(p.roundtrip))}${p.timeout_ms ? step('Timeout', when(p.timeout_ms)) : ''}${p.ack_result ? step('Result', esc(p.ack_result)) : ''}<div class="actions">${actions}</div>`,
   )
 }
@@ -222,7 +227,8 @@ function method() {
  <div><h3 class="mint">Receive</h3><p>Send on A to receipt on B. Counted on B.</p></div>
  <div><h3 class="purple">Acknowledgement</h3><p>Ack written on B to acknowledgement on A. Counted on A.</p></div>
  <div><h3 class="gold">Round trip</h3><p>Send to acknowledgement on A for the same packet. Counted on A. The trend column shows round trips.</p></div>
- <p>Each leg counts when observed. Only matched timestamps in order contribute to latency. A dash means no timed sample. P50 is the median and P95 is the 95th percentile. Each summary pools individual samples across the selected window.</p>
+ <p>Each leg counts when observed. Older winners recovered from retained race records count at estimated commit times. These estimates never contribute to latency samples. Only matched timestamps in order contribute to latency. A dash means no timed sample. P50 is the median and P95 is the 95th percentile. Each summary pools individual samples across the selected window.</p>
+ <p>Each signing wallet counts once. Wallets with the same single distinctive memo count as one active relayer. Missing or generic memos and conflicting labels leave wallets separate. The memo leaderboard shows every label, so one wallet can appear in several rows. Software is inferred from memo text. Chain icons mark where wallets using each label signed receive or acknowledgement messages.</p>
  <p>Route arrows follow the send. The chain diagram counts packets sent in each direction during the window. Moving dots show direction, not individual events. Open a chain or route for timed sample counts. Signers appear only when Streamer can attribute a leg.</p></div>`,
   )
 }
@@ -274,6 +280,9 @@ function render(quiet = false) {
   if (quiet && dialog.open) return
   const focus =
     quiet && $('#view').contains(document.activeElement) ? document.activeElement.dataset : null
+  currentScope = detail ? r : d
+  const leaderboard = () =>
+    board('relayers', currentScope[grouping] || [], detail ? 'Relayer leaderboard' : 'Rankings')
   let html = ''
   if (form) html = wallet.page(kind)
   else if (detail && !r) html = '<p class="blank">No matching chain or route in this window.</p>'
@@ -287,23 +296,21 @@ function render(quiet = false) {
         ? `<div class="group channel">${esc(r.source_channel)} → ${esc(r.destination_channel)} ${rev ? `<a class="link" href="${href(rev)}">${icon('reverse')} Reverse route</a>` : ''}</div>`
         : '') +
       `<div class="hero">${chart(r)}${kind === 'chain' ? chainPanel(a, paths) : summary(r)}</div>` +
-      (kind === 'chain'
-        ? chainStats(r) +
-          board('paths', paths, 'Route dashboard') +
-          board(
-            'relayers',
-            d.relayers.filter((x) => x.chain === a),
-            'Relayer leaderboard',
-          )
-        : board('relayers', r.relayers, 'Relayer leaderboard') + packets())
+      (kind === 'chain' ? chainStats(r) : '') +
+      softwarePanel(currentScope, name) +
+      (kind === 'chain' ? board('paths', paths, 'Route dashboard') : '') +
+      leaderboard() +
+      (kind === 'path' ? packets() : '')
   } else if (kind === 'packets') html = packets()
   else if (kind === 'leaderboard')
     html =
       `<div class="heading"><p>Rank by packet volume or by time to completion.</p>${buttons(metrics, metric, 'metric')}</div>` +
-      board('relayers', d.relayers, 'Relayers')
+      softwarePanel(d, name) +
+      leaderboard()
   else
     html =
       `<div class="hero">${chart(d.total)}${flow()}</div>` +
+      softwarePanel(d, name, true) +
       board(tab, d[tab], tab === 'chains' ? 'Chain dashboard' : 'Route dashboard', true)
   $('#view').innerHTML = html
   if (form) wallet.bind(kind)
@@ -331,10 +338,6 @@ async function update(quiet = false) {
       const config = await get('/api/config')
       if (seq !== req) return
       cfg = config
-      if (!cfg.demo) {
-        period = '1h'
-        args.set('window', period)
-      }
       wallet.init(cfg, open, toast, fresh)
     }
     const result = await get('/api/stats?' + args)
@@ -396,8 +399,23 @@ document.addEventListener('click', (e) => {
       order = sort === val ? -order : val.includes('.') ? -1 : 1
       sort = val
       break
-    case 'signer':
-      return open('Relayer address', '<div class="detail">' + esc(val) + '</div>')
+    case 'grouping':
+      grouping = val
+      break
+    case 'identity': {
+      const row = ranked[Number(val)]
+      return open(
+        row.signer ? 'Signing wallet' : 'Relayer memo',
+        identityDetails(row, currentScope.groups || [], name),
+      )
+    }
+    case 'software': {
+      const row = currentScope.software[Number(val)]
+      return open(
+        row.software === 'Unknown' ? 'Unknown software' : row.software,
+        softwareDetails(row, name, href),
+      )
+    }
     case 'packet':
       return inspect(d.packets[Number(val)])
     case 'recover':
@@ -449,7 +467,9 @@ setInterval(() => {
     !cfg?.demo &&
     (!$('#view').contains(document.activeElement) ||
       $('#wallet-form') ||
-      ['tab', 'metric', 'leg', 'sort', 'motion'].includes(document.activeElement.dataset.action))
+      ['tab', 'metric', 'leg', 'sort', 'motion', 'grouping'].includes(
+        document.activeElement.dataset.action,
+      ))
   )
     update(!!d)
 }, 12000)

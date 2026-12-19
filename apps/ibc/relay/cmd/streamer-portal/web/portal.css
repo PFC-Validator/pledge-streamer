@@ -1064,3 +1064,126 @@ footer span:first-child {
     margin-inline: 16px;
   }
 }
+
+.software .heading {
+  padding-bottom: 12px;
+}
+.activity,
+.activity span,
+.where,
+.software-name {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+}
+.activity {
+  flex-wrap: wrap;
+  gap: 6px 20px;
+  font-size: 13px;
+  color: var(--gray);
+}
+.activity b {
+  font-size: 19px;
+  color: var(--white);
+}
+.shares {
+  display: flex;
+  gap: 3px;
+  height: 10px;
+  margin: 0 24px;
+  overflow: hidden;
+  border-radius: 4px;
+}
+.shares span {
+  min-width: 2px;
+}
+.software-list {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(175px, 1fr));
+  padding: 10px 12px;
+}
+.software-list button {
+  background: none;
+  border-color: transparent;
+  padding: 10px 11px;
+  text-align: left;
+}
+.software-list button:hover,
+.software-list button:focus-visible {
+  background: #192838;
+}
+.software-name {
+  font-size: 14px;
+  margin-bottom: 7px;
+}
+.software-name .icon {
+  width: 13px;
+  color: var(--gray);
+}
+.share {
+  font-size: 24px;
+  letter-spacing: -0.04em;
+  margin-right: 9px;
+}
+.where {
+  margin-top: 8px;
+  gap: 5px;
+}
+.where svg {
+  width: 21px;
+  height: 21px;
+  display: block;
+}
+.rank-label {
+  text-align: left;
+}
+.rank-label bdi {
+  display: block;
+  max-width: min(36vw, 345px);
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.memo {
+  margin: 10px 0;
+  overflow-wrap: anywhere;
+}
+#sheet h3 {
+  margin: 20px 0 8px;
+}
+@media (max-width: 640px) {
+  .software-list {
+    grid-template-columns: 1fr 1fr;
+    padding: 7px;
+  }
+  .software-list button {
+    padding: 8px;
+  }
+  .shares {
+    margin-inline: 15px;
+  }
+  .share {
+    font-size: 19px;
+  }
+  .software-name {
+    gap: 4px;
+    font-size: 12px;
+  }
+  .where {
+    gap: 3px;
+    flex-wrap: wrap;
+  }
+  .where svg {
+    width: 17px;
+    height: 17px;
+  }
+  .activity {
+    font-size: 12px;
+  }
+  .activity b {
+    font-size: 16px;
+  }
+  .rank-label small {
+    font-size: 10px;
+    white-space: normal;
+  }
+}

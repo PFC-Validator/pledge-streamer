@@ -1,0 +1,62 @@
+import test from 'node:test'
+import assert from 'node:assert/strict'
+import { softwarePanel, identityDetails, rankLabel, softwareDetails } from './web/software.js'
+
+const leg = (count) => ({ count, samples: 0 })
+const w = { chain: 'phoenix-1', signer: 'terra1abc' }
+const second = { chain: 'secret-4', signer: 'secret1abc' }
+const group = {
+  memo: '<relay>',
+  label: '<relay>',
+  software: 'Hermes',
+  wallets: [w, second],
+  chains: ['phoenix-1', 'secret-4'],
+  receive: leg(2),
+  ack: leg(1),
+}
+const extra = { ...group, software: 'Unknown', wallets: [w], memo: '', label: w.signer, receive: leg(0) }
+const name = (id) => id
+test('distinct wallets and groups, signing chain labels and coverage of attributed legs', () => {
+  const scope = {
+    active_relayers: 2,
+    total: { receive: leg(3), ack: leg(2) },
+    software: [group, extra],
+    groups: [group, extra, { ...group, memo: 'other' }],
+    relayers: [w, second],
+  }
+  const html = softwarePanel(scope, name)
+  for (const expected of [
+    '75.0%',
+    '25.0%',
+    '4 of 5',
+    '2</b> active relayers',
+    '2</b> signing wallets',
+    'aria-label="secret-4"',
+  ])
+    assert.ok(html.includes(expected), expected)
+})
+test('wallet details include matching memos only, user strings escaped', () => {
+  const details = identityDetails(
+    { ...w, receive: leg(2), ack: leg(0) },
+    [group, extra, { ...group, memo: 'wrong', wallets: [second] }],
+    name,
+  )
+  assert.match(details, /&lt;relay&gt;/)
+  assert.match(details, /No memo/)
+  assert.doesNotMatch(details, /wrong|<relay>/)
+  assert.match(rankLabel(group, 1, name), /&lt;relay&gt;/)
+  assert.match(identityDetails(group, [], name), /secret1abc/)
+  assert.match(
+    softwareDetails(
+      { ...group, paths: [{ source: 'A', destination: 'B', receive: leg(2), ack: leg(1) }] },
+      name,
+      () => '#test',
+    ),
+    /href="#test"/,
+  )
+})
+test('empty and unattributed states differ', () => {
+  const html = (n) => softwarePanel({ receive: leg(n), ack: leg(0), groups: [], relayers: [] }, name)
+  assert.match(html(0), /No receives/)
+  assert.match(html(1), /No signing wallets/)
+})

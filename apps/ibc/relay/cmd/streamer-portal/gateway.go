@@ -3,10 +3,10 @@ package main
 import (
 	"crypto/tls"
 	"crypto/x509"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"github.com/PFC-Validator/pledge-streamer/apps/ibc/relay"
-	"io"
 	"net"
 	"net/http"
 	"net/url"
@@ -47,11 +47,12 @@ func feedClient(f Feed) (*http.Client, error) {
 }
 
 type Bridge struct {
-	Chain    string `json:"chain"`
-	RPC      string `json:"rpc"`
-	Observer string `json:"observer"`
-	TLS      string `json:"tls"`
-	Races    []int  `json:"races"`
+	ExecutionRPC string `json:"execution_rpc,omitempty"`
+	Chain        string `json:"chain"`
+	RPC          string `json:"rpc"`
+	Observer     string `json:"observer"`
+	TLS          string `json:"tls"`
+	Races        []int  `json:"races"`
 }
 
 // The reader-side bridge is a separate process. Only named read methods and
@@ -64,6 +65,10 @@ func bridgeHandler(b Bridge) (http.Handler, error) {
 	mux := http.NewServeMux()
 	mux.Handle("/", reader)
 	client, _ := feedClient(Feed{})
+	memos, err := newMemoReader(b, client)
+	if err != nil {
+		return nil, err
+	}
 	used := map[int]bool{}
 	for _, port := range b.Races {
 		if port < 1024 || port > 65535 || used[port] {
@@ -71,19 +76,14 @@ func bridgeHandler(b Bridge) (http.Handler, error) {
 		}
 		used[port] = true
 		mux.HandleFunc(fmt.Sprintf("GET /races/%d", port), func(w http.ResponseWriter, r *http.Request) {
-			req, _ := http.NewRequestWithContext(r.Context(), "GET", fmt.Sprintf("http://127.0.0.1:%d/races", port), nil)
-			res, err := client.Do(req)
-			if err != nil {
+			var in raceInput
+			if fetchJSON(r.Context(), client, fmt.Sprintf("http://127.0.0.1:%d/races", port), &in) != 200 || in.Chain != b.Chain || in.Mode != "unsigned" || len(in.Rows) > 1024 {
 				http.Error(w, "history unavailable", 503)
 				return
 			}
-			defer res.Body.Close()
-			if res.StatusCode != 200 {
-				http.Error(w, "history unavailable", 503)
-				return
-			}
+			memos.attach(r.Context(), &in)
 			w.Header().Set("Content-Type", "application/json")
-			_, _ = io.Copy(w, io.LimitReader(res.Body, 8<<20))
+			_ = json.NewEncoder(w).Encode(in)
 		})
 	}
 	return mux, nil

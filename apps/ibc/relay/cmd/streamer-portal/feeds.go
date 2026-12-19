@@ -180,6 +180,12 @@ func (a *Analytics) record(ev ibc.Event, signer string) {
 	if *at != 0 && (height != nil && *height != ev.Height || ev.Kind == ibc.WriteAck && ev.Ack != p.Result) {
 		v.Conflict = true
 	}
+	if !v.Conflict && ev.Kind == ibc.Receive && p.RecvEstimated {
+		p.Recv, p.RecvEstimated = ev.Seen, false
+	}
+	if !v.Conflict && ev.Kind == ibc.Acknowledge && p.AckEstimated {
+		p.Acknowledged, p.AckEstimated = ev.Seen, false
+	}
 	if *at == 0 {
 		*at = ev.Seen
 		if height != nil {
@@ -229,9 +235,12 @@ type raceInput struct {
 		Sequence    string  `json:"sequence"`
 		Kind        string  `json:"kind"`
 		Winner      struct {
-			Height int64  `json:"height"`
-			Signer string `json:"event_signer"`
-			Gap    string `json:"gap"`
+			CommitMS int64  `json:"estimated_commit_ms,omitempty"`
+			Index    *int   `json:"tx_index,omitempty"`
+			Memo     string `json:"relay_memo,omitempty"`
+			Height   int64  `json:"height"`
+			Signer   string `json:"event_signer"`
+			Gap      string `json:"gap"`
 		} `json:"winner"`
 	} `json:"races"`
 }
@@ -246,20 +255,26 @@ func (a *Analytics) race(in raceInput) {
 		if !ok || w.Gap != "" || w.Height < 1 || !addressPattern.MatchString(w.Signer) {
 			continue
 		}
-		var signer *string
+		var signer, memo *string
 		switch {
 		case r.Kind == "recv" && k.Destination == in.Chain && v.Packet.RecvHeight == w.Height:
-			signer = &v.Packet.RecvSigner
+			signer, memo = &v.Packet.RecvSigner, &v.Packet.RecvMemo
 		case r.Kind == "ack" && k.Source == in.Chain && v.Packet.AckHeight == w.Height:
-			signer = &v.Packet.AckSigner
+			signer, memo = &v.Packet.AckSigner, &v.Packet.AckMemo
 		default:
 			continue
 		}
+		before := v
 		if *signer == "" {
 			*signer = w.Signer
 		} else if *signer != w.Signer {
 			*signer = "!"
-		} else {
+			*memo = ""
+		}
+		if *signer == w.Signer && *memo == "" && w.Index != nil && *w.Index >= 0 {
+			*memo = cleanMemo(w.Memo)
+		}
+		if v == before {
 			continue
 		}
 		a.history[k] = v
@@ -364,6 +379,7 @@ func (a *Analytics) poll(ctx context.Context, f Feed) {
 			continue
 		}
 		a.mu.Lock()
+		a.backfill(in)
 		a.race(in)
 		ready++
 		a.mu.Unlock()
