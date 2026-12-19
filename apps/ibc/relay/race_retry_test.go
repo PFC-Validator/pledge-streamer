@@ -13,6 +13,7 @@ type delayedStore struct {
 	Source
 	requests []int64
 	badKey   bool
+	mode     string
 }
 
 func (s *delayedStore) ABCIQueryWithOptions(_ context.Context, _ string, key cb.HexBytes, o rpc.ABCIQueryOptions) (*core.ResultABCIQuery, error) {
@@ -23,7 +24,14 @@ func (s *delayedStore) ABCIQueryWithOptions(_ context.Context, _ string, key cb.
 	if s.badKey {
 		r.Response.Key = []byte("other")
 	} else if len(s.requests) == 1 {
-		r.Response.Code = 1
+		switch s.mode {
+		case "log":
+			r.Response.Log = "version unavailable"
+		case "missing":
+			r.Response.Key = nil
+		default:
+			r.Response.Code = 1
+		}
 	} else {
 		r.Response.Value = []byte("ok")
 	}
@@ -57,4 +65,27 @@ func TestTargetStoreCancelAndProof(t *testing.T) {
 	require.NoError(t, err)
 	require.NotZero(t, r.Response.Code)
 	require.Len(t, s.requests, 1)
+}
+
+func TestUnsignedRetryIncompleteSuccess(t *testing.T) {
+	for _, mode := range []string{"log", "missing"} {
+		t.Run(mode, func(t *testing.T) {
+			s := &delayedStore{mode: mode}
+			n := &raceSource{s, raceReads{trace: &raceTrace{}}, "target"}
+			for range 2 {
+				value, err := read(context.Background(), n, []byte("commitment"), 73)
+				require.NoError(t, err)
+				require.Equal(t, "ok", string(value))
+			}
+			require.Equal(t, []int64{73, 73}, s.requests)
+			s.badKey = true
+			_, err := read(context.Background(), n, []byte("commitment"), 74)
+			require.ErrorContains(t, err, "unexpected target key")
+			require.Len(t, s.requests, 3)
+			s.badKey = false
+			_, err = read(context.Background(), n, []byte("commitment"), 74)
+			require.NoError(t, err)
+			require.Len(t, s.requests, 4)
+		})
+	}
 }

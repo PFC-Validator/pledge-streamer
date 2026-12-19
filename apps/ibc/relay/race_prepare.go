@@ -1,6 +1,7 @@
 package relay
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
@@ -115,11 +116,17 @@ func (n *raceSource) ABCIQueryWithOptions(ctx context.Context, path string, k cb
 			if r == nil {
 				return nil, errors.New("empty target store response")
 			}
-			if r.Response.Code == 0 && r.Response.Height == o.Height {
+			// Some SDK stores signal an unavailable version through Log
+			// or an omitted key even with Code zero and the requested height.
+			// Reject a different nonempty key immediately and never cache it.
+			if len(r.Response.Key) > 0 && !bytes.Equal(r.Response.Key, k) {
+				return nil, errors.New("IBC store key or height mismatch: unexpected target key")
+			}
+			if r.Response.Code == 0 && r.Response.Height == o.Height && r.Response.Log == "" && len(r.Response.Key) > 0 {
 				return r, nil
 			}
 			if attempt == 3 {
-				return nil, fmt.Errorf("target IBC store query failed at height %d (response height %d, code %d)", o.Height, r.Response.Height, r.Response.Code)
+				return nil, fmt.Errorf("target IBC store query failed at height %d (response height %d, code %d, missing key %t, log present %t)", o.Height, r.Response.Height, r.Response.Code, len(r.Response.Key) == 0, r.Response.Log != "")
 			}
 			start := time.Now()
 			select {
