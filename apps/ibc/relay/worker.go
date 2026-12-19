@@ -36,6 +36,9 @@ type Config struct {
 }
 
 func (c Config) validate(live bool) (string, error) {
+	if c.Race != nil && !c.Race.validAddress() {
+		return "", errors.New("race.listen requires 127.0.0.1 and an unprivileged port")
+	}
 	if c.Race != nil && (live || c.Standby || c.IBCOnly != nil || c.Profile != "" || c.Tx == nil || c.Tx.Broadcast || c.Tx.Signer != "" || c.Race.Gas == 0 || c.Race.Gas > c.Tx.MaxGas || !filepath.IsAbs(c.Race.File) || len(c.Routes) != 1 || c.Routes[0].A.Chain != c.Chain || len(c.Peers) != 1 || c.Peers[c.Routes[0].B.Chain] == "") {
 		return "", errors.New("race tracking requires one oriented unsigned simulation pair")
 	}

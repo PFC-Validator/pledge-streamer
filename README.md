@@ -61,6 +61,8 @@ Operators install up to eight modules via absolute file paths and SHA-256 digest
 
 ## Observe IBC transfers
 
+Start with the [IBC installation and monitoring guide](docs/ibc-install.md) for a local console, a two-reader setup and unsigned per-leg metrics.
+
 Use the [private IBC operator console](docs/ibc-admin.md) to monitor multiple Streamers, compare both ends of a path and review recovery requests.
 
 The [IBC-only reader](docs/ibc-only.md) follows CometBFT blocks and verifies transfer proofs without running a full chain application.

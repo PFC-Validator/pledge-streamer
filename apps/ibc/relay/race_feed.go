@@ -111,7 +111,7 @@ func (w *worker) runRaces(ctx context.Context, hub *feedHub) error {
 		return err
 	}
 	g, ctx := errgroup.WithContext(ctx)
-	srv := &http.Server{Addr: "127.0.0.1:8873", Handler: history, ReadHeaderTimeout: 3 * time.Second, WriteTimeout: 5 * time.Second}
+	srv := &http.Server{Addr: w.cfg.Race.address(), Handler: history, ReadHeaderTimeout: 3 * time.Second, WriteTimeout: 5 * time.Second}
 	g.Go(func() error {
 		err := srv.ListenAndServe()
 		if errors.Is(err, http.ErrServerClosed) {

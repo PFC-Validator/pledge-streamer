@@ -18,8 +18,9 @@ import (
 )
 
 type RaceConfig struct {
-	File string `json:"file"`
-	Gas  uint64 `json:"gas"`
+	Listen string `json:"listen,omitempty"`
+	File   string `json:"file"`
+	Gas    uint64 `json:"gas"`
 }
 type RaceRow struct {
 	FinishedMS int64 `json:"finished_ms,omitempty"`
@@ -116,8 +117,12 @@ func (l *raceLog) report() raceReport {
 	return r
 }
 func (l *raceLog) ServeHTTP(w http.ResponseWriter, r *http.Request) {
-	if r.Method != "GET" || r.URL.Path != "/races" || r.Header.Get("Origin") != "" {
+	if r.Method != "GET" || (r.URL.Path != "/races" && r.URL.Path != "/metrics") || r.Header.Get("Origin") != "" {
 		http.NotFound(w, r)
+		return
+	}
+	if r.URL.Path == "/metrics" {
+		l.metrics(w)
 		return
 	}
 	w.Header().Set("Content-Type", "application/json")
