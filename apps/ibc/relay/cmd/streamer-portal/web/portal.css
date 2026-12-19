@@ -1210,3 +1210,168 @@ footer span:first-child {
 .sample-gap {
   margin-top: 12px;
 }
+
+.coverage {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  color: var(--mint);
+  font-size: 12px;
+}
+.coverage::before {
+  content: '';
+  width: 18px;
+  border-top: 2px solid currentColor;
+}
+.coverage.partial {
+  color: var(--gold);
+}
+.coverage.partial::before {
+  border-top-style: dashed;
+}
+.map-key,
+.map-nav,
+.filters {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  position: relative;
+  flex-wrap: wrap;
+  gap: 12px;
+  margin: 0 24px 14px;
+  font-size: 13px;
+}
+.map-key {
+  gap: 8px;
+  justify-content: center;
+  margin: 0 14px 10px;
+  color: var(--white);
+}
+.chain-flow .map-key {
+  justify-content: flex-start;
+  margin: 10px 24px 0;
+}
+.reset-map {
+  position: relative;
+  margin-left: 24px;
+  font-size: 12px;
+}
+.map-key .partial {
+  margin-left: 14px;
+}
+.fan text {
+  fill: var(--gold);
+  font: 600 13px var(--mono);
+}
+.fan:hover circle,
+.fan:focus-visible circle {
+  stroke-width: 2;
+  fill: #50381d;
+}
+.filters .route-search {
+  width: min(100%, 260px);
+}
+.network .routekey button {
+  font-size: 12px;
+}
+.routes td,
+.routes th {
+  padding-inline: 10px;
+}
+.routes td:first-child,
+.routes th:first-child {
+  padding-left: 24px;
+}
+.routes td:last-child,
+.routes th:last-child {
+  padding-right: 24px;
+}
+.route-meta {
+  display: block;
+  white-space: normal;
+  overflow-wrap: anywhere;
+  max-width: 300px;
+  margin-top: 4px;
+}
+.route-meta .coverage {
+  margin-right: 8px;
+}
+.endpoint-pair {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 12px;
+  margin: 20px 0 0;
+}
+.endpoint-pair h2 {
+  margin: 8px 0 4px;
+}
+.endpoint,
+.channel,
+h1 {
+  overflow-wrap: anywhere;
+}
+.endpoint {
+  font-size: 13px;
+}
+@media (max-width: 640px) {
+  .map-nav,
+  .filters {
+    margin-inline: 15px;
+  }
+  .filters .route-search {
+    width: 100%;
+  }
+  .routes td:first-child,
+  .routes th:first-child {
+    padding-left: 14px;
+  }
+  .routes .pair,
+  .routes .route-meta {
+    max-width: 42vw;
+    white-space: normal;
+    overflow-wrap: anywhere;
+  }
+  .routes .pair {
+    flex-wrap: wrap;
+    gap: 3px;
+  }
+  .routes .coin {
+    font-size: 13px;
+  }
+  .routes .pair svg {
+    width: 18px;
+    height: 18px;
+  }
+  .routes .route-meta {
+    font-size: 11px;
+  }
+  .endpoint-pair {
+    grid-template-columns: 1fr;
+  }
+  .endpoint p {
+    margin: 5px 0;
+  }
+}
+
+.scope-note {
+  display: block;
+  margin: 0 24px 16px;
+}
+.observed-detail p {
+  margin: 12px 0;
+}
+@media (max-width: 640px) {
+  .scope-note {
+    margin-inline: 15px;
+  }
+  .routes .pair {
+    display: grid;
+    grid-template-columns: auto 1fr;
+  }
+  .routes .coin:first-child {
+    grid-column: 1/-1;
+  }
+  .routes .route-meta .coverage {
+    display: flex;
+  }
+}

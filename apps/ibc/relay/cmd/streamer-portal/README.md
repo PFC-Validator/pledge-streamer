@@ -59,3 +59,35 @@ node --test *_test.mjs
 ```
 
 In the demo, sort receive latency and ack volume independently. Switch to a different percentile. Open a chain, select a route, reverse direction and inspect a sequence. Verify that demo transfers cannot be signed. With a connected test profile, interrupt one feed and confirm the chain stays visible with a warning and affected wallet actions are blocked.
+
+## Passive route coverage
+
+Use the observations from each connected reader to show additional classic IBC
+ports and channel pairs in the route dashboard and chain maps. The updated
+observer exposes GET /ibc/discovery?after=HEIGHT behind the private bridge.
+It emits metadata for successful transactions and finalization events, never
+the packet body. A reader without this endpoint stays visible as unsupported.
+Full means both networks have readers. Check freshness and gaps separately.
+A missing side has no receive or acknowledgement latency. Send to acknowledgement
+can still be timed on one chain. Configured paths retain their existing counts,
+wallet and race logic. Discovered paths cannot enable signing or transfers.
+
+1. Upgrade the reader and portal bridge. For older embedded readers only,
+   set `local_discovery: true` in the bridge to read committed block results
+   from the explicitly configured loopback RPC. If an older bridge exposes only
+   the mTLS peer methods, use `bridge_results: true` on its portal feed instead.
+   These adapters use at most 32 recent heights per poll. Neither uses a public
+   RPC. Prefer the direct endpoint to avoid fetching results twice.
+2. Optionally generate labels with
+   `python3 registry.py /path/to/chain-registry profile.json > labeled.json`.
+   Review the diff, pin the registry revision and supply the labeled profile
+   to the server. Only use mainnet mappings for the matching mainnet readers.
+   For other environments supply reviewed counterparties keyed by local slug,
+   both ports and both channel IDs. Empty mappings leave unknown peers visible.
+   Registry names are hints. They do not verify the remote client.
+3. Open `#overview/paths`, filter by coverage and inspect a chain's map.
+   Check discovery height, status, gaps, rejected blocks and evictions in
+   Reader status and /api/stats. The reader retains up to 1,024 passive events.
+   The portal checkpoints a separate .discovery file beside its history every
+   minute. Retention is at most seven days, 100,000 packets and 4,096 paths.
+   No history before observation is implied. Use distinct files per environment.

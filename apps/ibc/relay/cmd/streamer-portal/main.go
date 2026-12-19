@@ -43,13 +43,14 @@ type WalletRoute struct {
 	Channel     string `json:"channel"`
 }
 type portalConfig struct {
-	Environment string                  `json:"environment"`
-	Feeds       []Feed                  `json:"feeds"`
-	History     string                  `json:"history"`
-	Chains      []WalletChain           `json:"chains"`
-	Routes      []ibc.Route             `json:"routes"`
-	Recovery    map[string]RecoveryNode `json:"recovery"`
-	Bridge      *Bridge                 `json:"bridge"`
+	Counterparties []counterparty          `json:"counterparties,omitempty"`
+	Environment    string                  `json:"environment"`
+	Feeds          []Feed                  `json:"feeds"`
+	History        string                  `json:"history"`
+	Chains         []WalletChain           `json:"chains"`
+	Routes         []ibc.Route             `json:"routes"`
+	Recovery       map[string]RecoveryNode `json:"recovery"`
+	Bridge         *Bridge                 `json:"bridge"`
 }
 
 func portal(ctx context.Context, c portalConfig, demo bool) (http.Handler, error) {
@@ -110,6 +111,14 @@ func portal(ctx context.Context, c portalConfig, demo bool) (http.Handler, error
 		return nil, e
 	}
 	a.setRoutes(c.Routes)
+	if e := a.setCounterparties(c.Counterparties); e != nil {
+		return nil, e
+	}
+	if !demo {
+		if e := a.loadDiscovery(); e != nil {
+			return nil, e
+		}
+	}
 	mux := http.NewServeMux()
 	var recoverable []string
 	if demo {
