@@ -458,6 +458,10 @@ footer {
   position: relative;
 }
 .orbit .chainname {
+  paint-order: stroke;
+  stroke: #101823;
+  stroke-width: 4px;
+  stroke-linejoin: round;
   font:
     550 13px -apple-system,
     BlinkMacSystemFont,
@@ -1373,5 +1377,83 @@ h1 {
   }
   .routes .route-meta .coverage {
     display: flex;
+  }
+}
+
+.remotes {
+  margin-top: 20px;
+}
+.peer-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 170px), 1fr));
+  padding: 0 16px 14px;
+  gap: 4px;
+}
+.peer-grid a {
+  display: flex;
+  align-items: center;
+  gap: 11px;
+  padding: 10px;
+  min-width: 0;
+  border-radius: 10px;
+  color: inherit;
+}
+.peer-grid a:hover,
+.peer-grid a:focus-visible {
+  background: #1a2e40;
+}
+.peer-grid svg {
+  width: 34px;
+  height: 34px;
+  flex: none;
+}
+.peer-grid span {
+  min-width: 0;
+}
+.peer-grid strong {
+  font-size: 14px;
+  display: block;
+  text-overflow: ellipsis;
+  overflow: hidden;
+  white-space: nowrap;
+}
+.peer-grid small {
+  display: block;
+  margin-top: 4px;
+  color: var(--gray);
+  font-variant-numeric: tabular-nums;
+}
+.remote-detail {
+  padding: 28px;
+}
+.remote-detail p {
+  line-height: 1.6;
+  color: var(--gray);
+}
+.remote-detail .coin svg {
+  width: 52px;
+  height: 52px;
+}
+.remote-detail .coin {
+  font-size: 22px;
+}
+@media (max-width: 600px) {
+  .peer-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    padding: 0 6px 10px;
+  }
+  .peer-grid a {
+    gap: 7px;
+    padding: 8px;
+  }
+  .remotes .heading {
+    padding-inline: 12px;
+  }
+  .remotes .group {
+    flex-wrap: wrap;
+    gap: 5px;
+  }
+  .remotes .link {
+    white-space: nowrap;
   }
 }

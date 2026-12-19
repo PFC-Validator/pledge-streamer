@@ -1,4 +1,4 @@
-import { esc, fmt, clock, dur, labels, legs } from './visuals.js'
+import { logo, esc, fmt, clock, dur, labels, legs } from './visuals.js'
 
 // Port and channel pairs are both required. Multiple remote networks may
 // legitimately have the same channel number or no mapped chain name yet.
@@ -45,11 +45,10 @@ export function observedPanel(p, name, step, status) {
     const id = p[side],
       monitored = observed(p, id)
     const health = monitored ? status(id) : ''
-    const title = monitored
-      ? `<a href="#chain/${encodeURIComponent(id)}" class="link">${name(id)}</a>`
-      : name(id)
+    const title =
+      id !== 'unknown' ? `<a href="#chain/${encodeURIComponent(id)}" class="link">${name(id)}</a>` : name(id)
     return `<div class="endpoint"><small>${side === 'source' ? 'Source' : 'Destination'}</small>
-      <h2>${title}</h2><div>${esc(id === 'unknown' ? 'Chain ID unavailable' : id)}</div>
+      <h2 class="coin">${logo(id)}${title}</h2><div>${esc(id === 'unknown' ? 'Chain ID unavailable' : id)}</div>
       <div class="muted">${esc(p[side + '_port'])}/${esc(p[side + '_channel'])}</div>
       <p class="${health === 'fresh' ? 'mint' : 'gold'}">${monitored ? 'Reader · ' + esc(health) : 'No reader coverage'}</p></div>`
   }
@@ -75,7 +74,7 @@ export function observedPanel(p, name, step, status) {
 }
 
 const attribution =
-  '<a class="link" href="https://github.com/cosmos/chain-registry/tree/1272e2600e84517771b3b64b3e8e6b1599e1a8a8/_IBC">Channel labels adapted from Cosmos Chain Registry</a> (<a class="link" href="https://creativecommons.org/licenses/by/4.0/">CC BY 4.0</a>). Remote identities are estimates.'
+  '<a class="link" href="https://github.com/cosmos/chain-registry/tree/1272e2600e84517771b3b64b3e8e6b1599e1a8a8">Logos and channel labels from Cosmos Chain Registry</a> (<a class="link" href="https://creativecommons.org/licenses/by/4.0/">CC BY 4.0</a>). Remote identities are estimates.'
 export function routeList(rows, state, { metric, buttons, href, name, pair, toggle }) {
   const totals = routeTotals(rows)
   const { sort, direction, filter, search } = state
@@ -91,11 +90,7 @@ export function routeList(rows, state, { metric, buttons, href, name, pair, togg
     last_seen_ms: 'Last event',
   }
   const value = (p, k) =>
-    k.endsWith('.time')
-      ? p[k.split('.')[0]][metric]
-      : k === 'last_seen_ms'
-        ? p[k] || null
-        : countAt(p, k)
+    k.endsWith('.time') ? p[k.split('.')[0]][metric] : k === 'last_seen_ms' ? p[k] || null : countAt(p, k)
   const sorted = rows
     .filter((p) => matches(p, filter, search, name))
     .sort((a, b) => {

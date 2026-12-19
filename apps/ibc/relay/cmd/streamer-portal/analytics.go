@@ -220,7 +220,6 @@ func (a *Analytics) report(now, window int64, source, destination string) analyt
 	a.mu.RLock()
 	report.Truncated = a.dropped >= begin && a.dropped > 0
 	report.StorageError = a.storageError || a.discovery.storageError
-	a.discovered(&report, begin, now, source, destination)
 	for _, f := range a.feeds {
 		h := a.health[f.Chain]
 		if !a.demo && h.Status == "fresh" && now-h.Seen > 30000 {
@@ -235,6 +234,7 @@ func (a *Analytics) report(now, window int64, source, destination string) analyt
 		chains[f.Chain] = row
 		report.Chains = append(report.Chains, row)
 	}
+	a.discovered(&report, begin, now, source, destination, chains, width)
 	for key := range a.routes {
 		if source != "" && key.Source != source || destination != "" && key.Destination != destination {
 			continue

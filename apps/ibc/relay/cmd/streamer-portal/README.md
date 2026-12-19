@@ -91,3 +91,17 @@ wallet and race logic. Discovered paths cannot enable signing or transfers.
    The portal checkpoints a separate .discovery file beside its history every
    minute. Retention is at most seven days, 100,000 packets and 4,096 paths.
    No history before observation is implied. Use distinct files per environment.
+
+The chain dashboard counts each locally observed operation, including passive
+discovery. Only matched timestamps contribute to latency. The overview latency
+chart, signer rankings and packet explorer retain their configured route scope.
+Each identified counterparty appears once per map. Select a grouped direction
+to filter its route table by peer. Unidentified endpoints stay separate by
+their oriented port and channel pairs. Remote chain pages show only what their
+monitored peers observed.
+
+The portal serves original chain logos locally. The source revision, paths and
+display names are in [web/registry.js](web/registry.js). The filenames use the
+first 16 hexadecimal digits of each file's SHA-256 digest. Use a new filename
+when updating a mark. Missing logos fall back to initials. Display metadata
+does not define reader identities or authorize wallet routes.

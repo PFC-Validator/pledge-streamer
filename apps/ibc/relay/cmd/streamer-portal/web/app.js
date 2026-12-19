@@ -1,5 +1,7 @@
+import { registryEntry } from './registry.js'
 import { routeID, badge, channels, routeTotals, matches, observedPanel, routeList } from './coverage.js'
-let allPaths = [],
+let expandedPeers = false,
+  allPaths = [],
   names = new Map(),
   mapPage = 0
 const routes = { filter: 'all', search: '', page: 0, sort: 'packet_count', direction: -1 }
@@ -23,6 +25,7 @@ import {
   plot,
   orbit,
   chainFlow,
+  remoteChains,
 } from './visuals.js'
 import * as wallet from './actions.js'
 const $ = (s) => document.querySelector(s),
@@ -102,6 +105,19 @@ ${orbit(d.chains, allPaths, allPaths.length, name, href, !motion.matches && !pau
 ${key(allPaths)}
 <div class="routekey"><span>${!motion.matches ? `<button class="flat" data-action="motion">${paused ? 'Resume' : 'Pause'} animation</button>` : ''}</span><a href="#packets">Inspect packets ${icon('next')}</a></div></section>`
 }
+function peers() {
+  const rows = remoteChains(d.chains, allPaths)
+  if (!rows.length) return ''
+  return `<section class="panel remotes"><div class="heading"><div class="group"><h2>Remote chains</h2><span class="coverage partial">Partial</span></div>
+  ${rows.length > 6 ? `<button class="link" data-action="peers" aria-expanded="${expandedPeers}">${expandedPeers ? 'Show less' : 'Show all ' + fmt(rows.length)}</button>` : ''}</div>
+  <div class="peer-grid">${rows
+    .slice(0, expandedPeers ? rows.length : 6)
+    .map(
+      ([id, n]) =>
+        `<a href="#chain/${encodeURIComponent(id)}" title="${esc(id)}">${logo(id)}<span><strong>${name(id)}</strong><small>${fmt(n)} ${n === 1 ? 'packet' : 'packets'}</small></span></a>`,
+    )
+    .join('')}</div></section>`
+}
 function touches(id) {
   return allPaths.filter((p) => p.source === id || p.destination === id)
 }
@@ -133,9 +149,7 @@ function board(kind, rows, title, toggle = false) {
     value(a) == null ? Number(value(b) != null) : value(b) == null ? -1 : (value(a) - value(b)) * order,
   )
   if (signer) ranked = sorted
-  const max = Object.fromEntries(
-    legs.map((l) => [l, Math.max(1, ...rows.map((r) => r[l]?.count ?? 0))]),
-  )
+  const max = Object.fromEntries(legs.map((l) => [l, Math.max(1, ...rows.map((r) => r[l]?.count ?? 0))]))
   const count = (r, l, i) =>
     `<td><span class="barval"><i style="--tint:${inks[i]};--w:${(r[l].count / max[l]) * 100}%"></i>${fmt(r[l].count)}</span></td>`
   const ms = (r, l) => `<td title="${fmt(r[l].samples)} latency samples">${dur(r[l][metric])}</td>`
@@ -158,11 +172,9 @@ function board(kind, rows, title, toggle = false) {
  ${signer ? '' : ms(r, 'roundtrip') + `<td>${spark(r.series, tint(r.chain || r.source), metric)}</td><td><a class="muted" href="${url}" aria-label="View details">${icon('chev')}</a></td>`}</tr>`
    })
    .join('')}</tbody></table></div>`
-     : '<p class="blank">No ' +
-       (signer ? 'attributed winners' : 'observations') +
-       ' in this window.</p>'
+     : '<p class="blank">No ' + (signer ? 'attributed winners' : 'observations') + ' in this window.</p>'
  }
- <div class="caption"><span>${signer ? 'Memos are self-reported. Shared or changing memos can merge or split operators. Select a row label for details.' : 'Chain totals and latency cover configured routes. Open a chain for all observed routes.'}</span><button class="link" data-action="method">Measurement guide</button></div></section>`
+ <div class="caption"><span>${signer ? 'Memos are self-reported. Shared or changing memos can merge or split operators. Select a row label for details.' : 'Chain totals include all locally observed events. Latency requires matching events.'}</span><button class="link" data-action="method">Measurement guide</button></div></section>`
 }
 const motion = matchMedia('(prefers-reduced-motion: reduce)')
 motion.addEventListener('change', () => {
@@ -175,7 +187,7 @@ function chainPanel(id, paths) {
  ${key(paths)}${routes.filter !== 'all' || routes.search ? '<button class="link reset-map" data-action="reset-map">Show all routes</button>' : ''}${chainFlow(id, paths, name, href, canMove && !paused, mapPage)}</section>`
 }
 function chainStats(r) {
-  return `<div class="panel chain-summary"><span>Configured routes</span><span>Sent <b>${fmt(r.sent)}</b></span>${legs.map((l, i) => `<span>${labels[i]} <b>${fmt(r[l].count)}</b> · ${fmt(r[l].samples)} timed</span>`).join('')}<span>Timeouts <b>${fmt(r.timeouts)}</b></span></div>`
+  return `<div class="panel chain-summary"><span>Observed here</span><span>Sent <b>${fmt(r.sent)}</b></span>${legs.map((l, i) => `<span>${labels[i]} <b>${fmt(r[l].count)}</b> · ${fmt(r[l].samples)} timed</span>`).join('')}<span>Timeouts <b>${fmt(r.timeouts)}</b></span></div>`
 }
 function summary(r) {
   return `<section class="panel box"><h2>Packet observations</h2>${step('Sent', fmt(r.sent))}${legs.map((l, i) => step(labels[i], fmt(r[l].count) + '<br><small>' + fmt(r[l].samples) + ' timed</small>')).join('')}${step('Timeouts', fmt(r.timeouts))}</section>`
@@ -261,7 +273,7 @@ function method() {
  <div><h3 class="gold">Round trip</h3><p>Send to acknowledgement on A for the same packet. Counted on A. The trend column shows round trips.</p></div>
  <p>Each leg counts when observed. Older winners recovered from retained race records count at estimated commit times. These estimates never contribute to latency samples. Only matched timestamps in order contribute to latency. A dash means no timed sample. P50 is the median and P95 is the 95th percentile. Each summary pools individual samples across the selected window.</p>
  <p>Each signing wallet counts once. Wallets with the same single distinctive memo count as one active relayer. Missing or generic memos and conflicting labels leave wallets separate. The memo leaderboard shows every label, so one wallet can appear in several rows. Software is inferred from memo text. Chain icons mark where wallets using each label signed receive or acknowledgement messages.</p>
- <p>Route arrows follow the send. The chain diagram counts distinct packets observed in each direction. Dots show direction. Dashed circles on the overview count partial routes per reader. Full coverage means both ends have readers. Reader status shows current freshness. Discovery adds observed routes to maps and route tables. Chain and overview latency, packet explorer and relayer rankings cover configured routes. Open a chain or route for timed sample counts. Signers appear only when Streamer can attribute a leg.</p></div>`,
+ <p>Route arrows follow the send. The chain diagram counts distinct packets observed in each direction. Dots show direction. Dashed circles on the overview count partial routes per reader. Full coverage means both ends have readers. Reader status shows current freshness. Discovery adds observed routes to maps and route tables. Chain charts include discovered routes. Overview latency, packet explorer and relayer rankings cover configured routes. Open a chain or route for timed sample counts. Signers appear only when Streamer can attribute a leg.</p></div>`,
   )
 }
 function status() {
@@ -300,8 +312,8 @@ function render(quiet = false) {
   allPaths = [...d.paths, ...(d.discovered || [])]
   names = new Map()
   for (const p of d.discovered || []) {
-    names.set(p.source, p.source_name)
-    names.set(p.destination, p.destination_name)
+    names.set(p.source, registryEntry(p.source)?.[0] || p.source_name)
+    names.set(p.destination, registryEntry(p.destination)?.[0] || p.destination_name)
   }
   for (const ch of cfg.chains) names.set(ch.id, ch.name)
   const observedID = kind === 'observed' && route().slice(1).map(encodeURIComponent).join('/')
@@ -332,14 +344,22 @@ function render(quiet = false) {
     return
   }
   if (quiet && dialog.open) return
-  const focus =
-    quiet && $('#view').contains(document.activeElement) ? document.activeElement.dataset : null
+  const focus = quiet && $('#view').contains(document.activeElement) ? document.activeElement.dataset : null
   currentScope = detail ? r : d
   const leaderboard = () =>
     board('relayers', currentScope[grouping] || [], detail ? 'Relayer leaderboard' : 'Rankings')
   let html = ''
   if (form) html = wallet.page(kind)
-  else if (detail && !r) html = '<p class="blank">No matching chain or route in this window.</p>'
+  else if (kind === 'chain' && !r && a !== 'unknown' && touches(a).length) {
+    const paths = touches(a)
+    html =
+      `<div class="hero"><section class="panel remote-detail"><div class="group">${coin(a)}${badge({ coverage: 'partial' })}</div>
+      <p>${esc(a)} has no local reader. Counts come from its monitored peers.</p>
+      ${step('Observed packets', fmt(paths.reduce((n, p) => n + p.packet_count, 0)))}
+      ${step('Connected readers', fmt(new Set(paths.map((p) => (p.source === a ? p.destination : p.source))).size))}
+      ${step('Directional routes', fmt(paths.length))}</section>${chainPanel(a, paths)}</div>` +
+      board('paths', paths, 'Route dashboard')
+  } else if (detail && !r) html = '<p class="blank">No matching chain or route in this window.</p>'
   else if (detail) {
     const paths = touches(a)
     const rev = paths.find(
@@ -359,7 +379,7 @@ function render(quiet = false) {
         ? observedPanel(r, name, step, (id) =>
             offline ? 'offline' : feed(id)?.discovery_status || 'unsupported',
           )
-        : `<div class="hero">${chart(r, kind === 'chain')}${kind === 'chain' ? chainPanel(a, paths) : summary(r)}</div>` +
+        : `<div class="hero">${chart(r, false)}${kind === 'chain' ? chainPanel(a, paths) : summary(r)}</div>` +
           (kind === 'chain' ? chainStats(r) : '') +
           (kind === 'chain' ? board('paths', paths, 'Route dashboard') : '') +
           softwarePanel(currentScope, name) +
@@ -374,6 +394,7 @@ function render(quiet = false) {
   else
     html =
       `<div class="hero">${chart(d.total)}${flow()}</div>` +
+      peers() +
       softwarePanel(d, name, true) +
       board(
         tab,
@@ -454,6 +475,9 @@ document.addEventListener('click', (e) => {
       break
     case 'motion':
       paused = !paused
+      break
+    case 'peers':
+      expandedPeers = !expandedPeers
       break
     case 'map':
       mapPage = Number(el.dataset.page)
@@ -543,8 +567,7 @@ document.addEventListener('input', (e) => {
     const [kind, id] = route()
     const rows = kind === 'chain' ? touches(id) : allPaths
     const temp = document.createElement('div')
-    temp.innerHTML =
-      board('paths', rows, 'Route dashboard') + (kind === 'chain' ? chainPanel(id, rows) : '')
+    temp.innerHTML = board('paths', rows, 'Route dashboard') + (kind === 'chain' ? chainPanel(id, rows) : '')
     $('#route-results').replaceWith(temp.querySelector('#route-results'))
     if (kind === 'chain') $('.chain-flow').replaceWith(temp.querySelector('.chain-flow'))
     return
@@ -563,13 +586,17 @@ function navigate() {
   if (kind === 'leaderboard' && Object.hasOwn(tabs, a)) history.replaceState(null, '', '#overview/' + a)
   tab = Object.hasOwn(tabs, a) ? a : 'chains'
   page = 0
-  query = routes.search = ''
+  query = ''
+  routes.search = kind === 'chain' && route()[2] === 'peer' ? route()[3] || '' : ''
   routes.page = mapPage = 0
   routes.filter = kind === 'chain' && ['partial', 'full'].includes(route()[2]) ? route()[2] : 'all'
   scrollTo(0, 0)
   $('#main').focus()
   update().then(() => {
-    if (kind === 'overview' && a === 'paths' && location.hash === '#overview/paths')
+    if (
+      (kind === 'overview' && a === 'paths' && location.hash === '#overview/paths') ||
+      (kind === 'chain' && route()[2] === 'peer')
+    )
       $('.routes')?.scrollIntoView({ block: 'start' })
   })
 }
@@ -594,6 +621,7 @@ setInterval(() => {
         'motion',
         'grouping',
         'map',
+        'peers',
         'coverage',
         'route-page',
         'route-sort',

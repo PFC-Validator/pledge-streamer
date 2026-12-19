@@ -1,3 +1,4 @@
+import { registryEntry } from './registry.js'
 export const esc = (v) =>
   String(v ?? '').replace(
     /[&<>"']/g,
@@ -29,6 +30,7 @@ export const colors = {
   'phoenix-1': '#ffbf70',
   'injective-1': '#63caff',
   'secret-4': '#68e0c2',
+  'cosmoshub-4': '#9aaeff',
 }
 export const tint = (id) => (Object.hasOwn(colors, id) ? colors[id] : '#8baade')
 const marks = {
@@ -42,6 +44,15 @@ const marks = {
     '<circle r="17" fill="#e6edf4"/><circle r="13" stroke="#091326" stroke-width="1.2" fill="none"/><path d="M7-6C3-12-9-9-6-3C-4 1 7-1 7 5C7 11-4 12-8 6M0-12v3M0 9v3" stroke="#101928" stroke-width="3.2" fill="none"/>',
 }
 export function mark(id) {
+  const entry = registryEntry(id)
+  if (entry) {
+    const light = ['ssc-1', 'fetchhub-4', 'neutron-1', 'Oraichain', 'crypto-org-chain-mainnet-1'].includes(id)
+    const size = light ? 24 : 34
+    return (
+      (light ? '<circle r="17" fill="#e5ebf6"/>' : '') +
+      `<image href="/logos/${entry[1]}" x="${-size / 2}" y="${-size / 2}" width="${size}" height="${size}"/>`
+    )
+  }
   return Object.hasOwn(marks, id)
     ? marks[id]
     : '<circle r="16" fill="#314a67"/><text text-anchor="middle" fill="white" y="4">' +
@@ -84,9 +95,7 @@ export function spark(series, col, key) {
     col +
     '" stroke-width="1.75" fill="none"/>' +
     pts
-      .map((p) =>
-        p ? '<circle cx="' + p[0] + '" cy="' + p[1] + '" r="1.15" fill="' + col + '"/>' : '',
-      )
+      .map((p) => (p ? '<circle cx="' + p[0] + '" cy="' + p[1] + '" r="1.15" fill="' + col + '"/>' : ''))
       .join('') +
     '</svg>'
   )
@@ -193,8 +202,7 @@ export function plot(host, series, key, hidden, period) {
           '" r="4" stroke="#101823" stroke-width="2" fill="' +
           inks[i] +
           '"/>'
-      html +=
-        '<div><span style="color:' + inks[i] + '">' + labels[i] + '</span><b>' + dur(v) + '</b></div>'
+      html += '<div><span style="color:' + inks[i] + '">' + labels[i] + '</span><b>' + dur(v) + '</b></div>'
     })
     tip.innerHTML = html
     tip.hidden = false
@@ -275,7 +283,9 @@ export function orbit(chains, paths, total, name, href, animate = true) {
       intensity = volume(p) / max
     s +=
       '<a href="' +
-      (p.multiple ? '#chain/' + encodeURIComponent(p.source) : href(p)) +
+      (p.multiple
+        ? '#chain/' + encodeURIComponent(p.source) + '/peer/' + encodeURIComponent(p.destination)
+        : href(p)) +
       '" aria-label="' +
       name(p.source) +
       ' to ' +
@@ -363,17 +373,26 @@ export function chainFlow(id, paths, name, href, animate, page = 0) {
     const inbound = path.destination === id
     if (!inbound && path.source !== id) continue
     const peer = inbound ? path.source : path.destination
-    const key = JSON.stringify([
-      inbound ? path.destination_port : path.source_port,
-      inbound ? path.source_port : path.destination_port,
-      peer,
-      inbound ? path.destination_channel : path.source_channel,
-      inbound ? path.source_channel : path.destination_channel,
-    ])
+    // A known network has one node, even across ports or pagination.
+    // Unmapped endpoints only have a local/remote port and channel pair.
+    const key =
+      peer !== 'unknown'
+        ? peer
+        : JSON.stringify([
+            (inbound ? path.destination_port : path.source_port) || 'transfer',
+            (inbound ? path.source_port : path.destination_port) || 'transfer',
+            inbound ? path.destination_channel : path.source_channel,
+            inbound ? path.source_channel : path.destination_channel,
+          ])
     if (!links.has(key)) links.set(key, { peer, count: 0 })
+    const link = links.get(key)
     const count = path.packet_count ?? path.sent
-    links.get(key).count += count
-    links.get(key)[inbound ? 'in' : 'out'] = path
+    const side = inbound ? 'in' : 'out'
+    const lane = (link[side] ??= { ...path, packet_count: 0, routes: [] })
+    lane.routes.push(path)
+    lane.packet_count += count
+    if (path.coverage === 'partial') lane.coverage = 'partial'
+    link.count += count
     if (inbound) incoming += count
     else outgoing += count
   }
@@ -385,7 +404,10 @@ export function chainFlow(id, paths, name, href, animate, page = 0) {
     .slice(page * 3, page * 3 + 3)
   const height = Math.max(264, rows.length * 88),
     mid = height / 2
-  const peak = Math.max(1, ...paths.map((p) => p.packet_count ?? p.sent))
+  const peak = Math.max(
+    1,
+    ...Array.from(links.values(), (l) => Math.max(l.in?.packet_count || 0, l.out?.packet_count || 0)),
+  )
   function lane(p, y, inbound, index) {
     if (!p) return ''
     const offset = inbound ? -13 : 13,
@@ -397,9 +419,12 @@ export function chainFlow(id, paths, name, href, animate, page = 0) {
     const color = inbound ? inks[0] : inks[2]
     const count = p.packet_count ?? p.sent
     const one = p.coverage === 'partial'
-    const label = `${name(p.source)} → ${name(p.destination)} · ${fmt(count)} packets · ${esc(p.source_channel)} · ${one ? 'Partial' : 'Full'}`
+    const multiple = p.routes.length > 1
+    const peer = inbound ? p.source : p.destination
+    const url = multiple ? '#chain/' + encodeURIComponent(id) + '/peer/' + encodeURIComponent(peer) : href(p)
+    const label = `${name(p.source)} → ${name(p.destination)} · ${fmt(count)} packets · ${multiple ? fmt(p.routes.length) + ' routes' : esc(p.source_channel)} · ${one ? 'Partial' : 'Full'}`
     const strength = count / peak
-    return `<a href="${href(p)}" aria-label="${label}" class="lane"><title>${label}</title>
+    return `<a href="${url}" aria-label="${label}" class="lane"><title>${label}</title>
   <path d="${path}" stroke="transparent" stroke-width="21" fill="none"/>
   <path d="${path}" stroke="${color}" ${one ? 'stroke-dasharray="5 4"' : ''} stroke-opacity="${count ? 0.48 + 0.35 * strength : 0.22}" stroke-width="${1 + 2 * strength}" fill="none"/>
   ${animate && count ? `<circle r="3" fill="${color}"><animateMotion dur="3.6s" begin="-${index * 0.78 + (inbound ? 0.25 : 1.65)}s" repeatCount="indefinite" path="${path}"/></circle>` : ''}
@@ -409,8 +434,8 @@ export function chainFlow(id, paths, name, href, animate, page = 0) {
   const nodes = rows
     .map(({ peer, in: inc, out }, i) => {
       const y = ((i + 0.5) * height) / rows.length - 8
-      const one = (inc || out).coverage === 'partial'
-      const url = one ? href(inc || out) : '#chain/' + encodeURIComponent(peer)
+      const one = [inc, out].some((p) => p?.coverage === 'partial')
+      const url = peer === 'unknown' ? href(inc || out) : '#chain/' + encodeURIComponent(peer)
       const title = name(peer)
       const display =
         peer === 'unknown'
@@ -419,7 +444,7 @@ export function chainFlow(id, paths, name, href, animate, page = 0) {
       return (
         lane(inc, y, true, i) +
         lane(out, y, false, i) +
-        `<a href="${url}" transform="translate(314 ${y})" aria-label="Open ${title} ${one ? 'route' : 'dashboard'}"><title>${title}</title>
+        `<a href="${url}" transform="translate(314 ${y})" aria-label="Open ${title} ${peer === 'unknown' ? 'route' : 'dashboard'}"><title>${title}</title>
   <circle class="ring" r="22" ${one ? 'stroke-dasharray="5 3"' : ''} stroke="${one ? inks[2] : tint(peer)}" fill="#111e30"/>${mark(peer)}
   <text class="chainname" text-anchor="middle" y="39" ${display.length > 13 ? 'textLength="105" lengthAdjust="spacingAndGlyphs"' : ''}>${display}</text></a>`
       )
@@ -432,4 +457,17 @@ export function chainFlow(id, paths, name, href, animate, page = 0) {
  <text class="chainname" y="60" text-anchor="middle">${name(id)}</text></g></svg></div>
  ${pages > 1 ? `<div class="map-nav"><button class="link" data-action="map" data-val="prev" data-page="${page - 1}" ${page ? '' : 'disabled'}>Previous</button><span>Links ${page * 3 + 1}–${page * 3 + rows.length} of ${links.size}</span><button class="link" data-action="map" data-val="next" data-page="${page + 1}" ${page === pages - 1 ? 'disabled' : ''}>Next</button></div>` : ''}
  <div class="routekey"><span><b class="mint">← ${fmt(incoming)}</b> Inbound</span><span>Outbound <b class="gold">${fmt(outgoing)} →</b></span></div>`
+}
+
+// Only named endpoints without a local reader belong in the remote index.
+export function remoteChains(chains, paths) {
+  const local = new Set(chains.map((c) => c.chain))
+  const counts = new Map()
+  for (const p of paths) {
+    for (const id of [p.source, p.destination]) {
+      if (id === 'unknown' || local.has(id)) continue
+      counts.set(id, (counts.get(id) || 0) + (p.packet_count ?? p.sent))
+    }
+  }
+  return [...counts].sort(([a, x], [b, y]) => y - x || a.localeCompare(b))
 }

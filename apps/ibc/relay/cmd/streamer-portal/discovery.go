@@ -297,7 +297,7 @@ func (d *discoveryState) cleanup(now int64) {
 	}
 }
 
-func (a *Analytics) discovered(report *analyticsReport, begin, now int64, source, destination string) {
+func (a *Analytics) discovered(report *analyticsReport, begin, now int64, source, destination string, chains map[string]*chainScore, width int64) {
 	d := &a.discovery
 	report.DiscoveryTruncated = d.dropped > 0 && d.dropped >= begin
 	report.Discovered = []*discoveredScore{}
@@ -312,6 +312,15 @@ func (a *Analytics) discovered(report *analyticsReport, begin, now int64, source
 			continue
 		}
 		score := &discoveredScore{discoveredPath: p, Coverage: "partial", SourceName: name(p.Source), DestinationName: name(p.Destination)}
+		// Discovery excludes configured transfer channels. Credit each operation
+		// only to its observing reader. Keep relay history and rankings separate.
+		record := func(chain string, at int64, add func(*stats)) {
+			add(&score.stats)
+			if c := chains[chain]; c != nil {
+				add(&c.stats)
+				add(&c.Series[(at-begin-1)/width].stats)
+			}
+		}
 		var src, dst bool
 		for _, t := range rows {
 			last := t.latest()
@@ -321,26 +330,28 @@ func (a *Analytics) discovered(report *analyticsReport, begin, now int64, source
 			score.LastSeen = max(score.LastSeen, last)
 			score.PacketCount++
 			if t.Send > begin {
-				score.Sent++
+				record(p.Source, t.Send, func(s *stats) { s.Sent++ })
 				src = true
 			}
 			if t.Timeout > begin {
-				score.Timeouts++
+				record(p.Source, t.Timeout, func(s *stats) { s.Timeouts++ })
 				src = true
 			}
 			if t.Recv > begin {
-				score.Receive.add(elapsed(t.Send, t.Recv))
+				record(p.Destination, t.Recv, func(s *stats) { s.Receive.add(elapsed(t.Send, t.Recv)) })
 				dst = true
 			}
 			if t.Written > begin {
 				dst = true
 			}
 			if t.Ack > begin {
-				score.Ack.add(elapsed(t.Written, t.Ack))
-				src = true
-				if t.Send > 0 {
-					score.Roundtrip.add(elapsed(t.Send, t.Ack))
-				}
+				record(p.Source, t.Ack, func(s *stats) {
+					s.Ack.add(elapsed(t.Written, t.Ack))
+					src = true
+					if t.Send > 0 {
+						s.Roundtrip.add(elapsed(t.Send, t.Ack))
+					}
+				})
 			}
 		}
 		if score.PacketCount == 0 {

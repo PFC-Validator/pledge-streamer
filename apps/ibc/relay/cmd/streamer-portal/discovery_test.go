@@ -54,6 +54,19 @@ func TestDiscoveryAggregation(t *testing.T) {
 		require.Zero(t, report.PacketCount)
 		require.Zero(t, report.Total.Ack.Count)
 		require.Empty(t, report.Relayers)
+		for _, c := range report.Chains {
+			if c.Chain == "src" {
+				require.Equal(t, 3, c.Sent)
+				require.Equal(t, 2, c.Ack.Count)
+				require.Equal(t, 1, c.Ack.Samples)
+				require.Equal(t, int64(4700), *c.Ack.P50)
+				require.Zero(t, c.Receive.Count)
+			} else {
+				require.Equal(t, int64(2000), *c.Receive.P50)
+				require.Zero(t, c.Sent)
+				require.Equal(t, 1, c.Series[len(c.Series)-1].Receive.Count)
+			}
+		}
 		for _, p := range report.Discovered {
 			require.Equal(t, 1, p.PacketCount)
 			require.Equal(t, 1, p.Sent)
