@@ -328,3 +328,65 @@ export function orbit(chains, paths, total, name) {
   })
   return s + '</g></svg>'
 }
+
+// Each lane follows the original send, including when both directions share a channel pair.
+export function chainFlow(id, paths, name, href, animate) {
+  const links = new Map()
+  let incoming = 0,
+    outgoing = 0
+  for (const path of paths) {
+    const inbound = path.destination === id
+    if (!inbound && path.source !== id) continue
+    const peer = inbound ? path.source : path.destination
+    const key = JSON.stringify([
+      peer,
+      inbound ? path.destination_channel : path.source_channel,
+      inbound ? path.source_channel : path.destination_channel,
+    ])
+    if (!links.has(key)) links.set(key, { peer })
+    links.get(key)[inbound ? 'in' : 'out'] = path
+    if (inbound) incoming += path.sent
+    else outgoing += path.sent
+  }
+  if (!links.size) return '<p class="blank">No routes configured for this chain.</p>'
+  const rows = [...links.values()].sort((a, b) => name(a.peer).localeCompare(name(b.peer)))
+  const height = Math.max(264, rows.length * 88),
+    mid = height / 2
+  const peak = Math.max(1, ...paths.map((p) => p.sent))
+  function lane(p, y, inbound, index) {
+    if (!p) return ''
+    const offset = inbound ? -13 : 13,
+      end = y + offset,
+      start = mid + offset * 0.64 + (y - mid) * 0.17
+    const path = inbound
+      ? `M301 ${end} H236 C165 ${end} 162 ${start} 67 ${start}`
+      : `M67 ${start} C162 ${start} 165 ${end} 236 ${end} H301`
+    const color = inbound ? inks[0] : inks[2]
+    const label = `${name(p.source)} → ${name(p.destination)} · ${fmt(p.sent)} sent · ${esc(p.source_channel)}`
+    const strength = p.sent / peak
+    return `<a href="${href(p)}" aria-label="${label}" class="lane"><title>${label}</title>
+  <path d="${path}" stroke="transparent" stroke-width="21" fill="none"/>
+  <path d="${path}" stroke="${color}" stroke-opacity="${p.sent ? 0.48 + 0.35 * strength : 0.22}" stroke-width="${1 + 2 * strength}" fill="none"/>
+  ${animate && p.sent ? `<circle r="3" fill="${color}"><animateMotion dur="3.6s" begin="-${index * 0.78 + (inbound ? 0.25 : 1.65)}s" repeatCount="indefinite" path="${path}"/></circle>` : ''}
+  <g transform="translate(244 ${end})"><rect x="-32" y="-10" width="64" height="20" rx="6" fill="#101c29"/>
+  <text text-anchor="middle" y="4" style="fill:${color}">${inbound ? '← ' : ''}${fmt(p.sent)}${inbound ? '' : ' →'}</text></g></a>`
+  }
+  const nodes = rows
+    .map(({ peer, in: inc, out }, i) => {
+      const y = ((i + 0.5) * height) / rows.length - 8
+      return (
+        lane(inc, y, true, i) +
+        lane(out, y, false, i) +
+        `<a href="#chain/${encodeURIComponent(peer)}" transform="translate(314 ${y})" aria-label="Open ${name(peer)} dashboard">
+  <circle class="ring" r="22" stroke="${tint(peer)}" fill="#111e30"/>${mark(peer)}
+  <text class="chainname" text-anchor="middle" y="39">${name(peer)}</text></a>`
+      )
+    })
+    .join('')
+  return `<div class="chain-map"><svg class="orbit" viewBox="0 0 374 ${height}" style="height:${height}px" role="group" aria-label="Packets sent to and from ${name(id)}">
+ ${nodes}<g transform="translate(62 ${mid})">
+ <circle r="43" fill="none" stroke="${tint(id)}" stroke-opacity=".3" stroke-dasharray="2 5"/>
+ <circle r="34" fill="#111e30" stroke="${tint(id)}"/><g transform="scale(1.55)">${mark(id)}</g>
+ <text class="chainname" y="60" text-anchor="middle">${name(id)}</text></g></svg></div>
+ <div class="routekey"><span><b class="mint">← ${fmt(incoming)}</b> Inbound</span><span>Outbound <b class="gold">${fmt(outgoing)} →</b></span></div>`
+}

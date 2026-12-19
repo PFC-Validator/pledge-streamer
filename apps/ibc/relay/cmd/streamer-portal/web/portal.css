@@ -1016,3 +1016,51 @@ footer span:first-child {
     padding-inline: 6px;
   }
 }
+.chain-map {
+  position: relative;
+  overflow: auto;
+  max-height: 270px;
+  margin: 8px 0;
+}
+.chain-map .lane text {
+  font: 600 13px var(--mono);
+}
+.chain-map .lane:hover rect,
+.chain-map .lane:focus-visible rect {
+  stroke: var(--gray);
+}
+.chain-map + .routekey b {
+  font-size: 15px;
+}
+.chain-flow .heading button {
+  font-size: 12px;
+}
+.chain-summary {
+  padding: 15px 22px;
+  display: flex;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 10px 18px;
+  margin-top: 18px;
+}
+.chain-summary span {
+  color: var(--gray);
+  font-size: 13px;
+}
+.chain-summary b {
+  color: var(--white);
+  margin-left: 6px;
+}
+@media (max-width: 640px) {
+  .chain-summary {
+    display: grid;
+    grid-template-columns: 1fr 1fr;
+    padding: 14px;
+  }
+  .chain-summary span {
+    font-size: 12px;
+  }
+  .chain-flow .routekey {
+    margin-inline: 16px;
+  }
+}

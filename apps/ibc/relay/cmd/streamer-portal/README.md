@@ -8,9 +8,11 @@ GOWORK=off go run . -demo -listen 127.0.0.1:8908
 
 Open [the portal](http://127.0.0.1:8908). The demo is synthetic and has signing disabled. For connected operation run one portal per environment. The portal needs no Meridian service, administrator session or relay wallet.
 
-## Reading the leaderboard
+## Reading the dashboards and relayer leaderboard
 
-Choose **Chains**, **Routes** or **Relayers**. Select a column to rank the rows. Select a chain to compare incoming and outgoing routes, then a route to inspect signers and individual packets. Reverse the route to see packets sent the other way. Click a sequence number to inspect receipt and acknowledgement independently.
+Open **Dashboard** and choose **Chains** or **Routes**. Select a column to sort the observations. Open a chain to see its incoming and outgoing traffic. The arrows and counts show sends in the selected window. Animated dots indicate direction. Select a lane to inspect that route and channel, or a peer to open its dashboard. Use **Pause animation** for a static view. The diagram also follows the system preference for reduced motion.
+
+Open **Leaderboard** to rank relayers by volume or latency. Each chain and route also has its own relayer leaderboard. Click a sequence number on a route to inspect receipt and acknowledgement independently.
 
 | Measurement | Start | End | Chain credited |
 | --- | --- | --- | --- |
@@ -45,7 +47,7 @@ Keplr or Leap signs in the browser. Transfers use the configured native asset. C
 ```sh
 GOWORK=off go test -race .
 GOWORK=off go test -tags ibcsim .
-node --test wallet_test.mjs
+node --test wallet_test.mjs visuals_test.mjs
 ```
 
 In the demo, sort receive latency and ack volume independently. Switch to a different percentile. Open a chain, select a route, reverse direction and inspect a sequence. Verify that demo transfers cannot be signed. With a connected test profile, interrupt one feed and confirm the chain stays visible with a warning and affected wallet actions are blocked.

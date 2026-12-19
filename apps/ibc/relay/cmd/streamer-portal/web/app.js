@@ -13,17 +13,19 @@ import {
   spark,
   plot,
   orbit,
+  chainFlow,
 } from './visuals.js'
 import * as wallet from './actions.js'
 const $ = (s) => document.querySelector(s),
   dialog = $('#dialog')
 const metrics = { p50_ms: 'P50', p95_ms: 'P95', mean_ms: 'Avg' },
-  tabs = { chains: 'Chains', paths: 'Routes', relayers: 'Relayers' }
+  tabs = { chains: 'Chains', paths: 'Routes' }
 let cfg,
   d,
   period = '24h',
   metric = 'p50_ms',
   tab = 'chains',
+  paused = false,
   sort = 'receive.count',
   order = -1,
   hidden = new Set(),
@@ -80,11 +82,11 @@ function draw() {
   if ($('#chart')) plot($('#chart'), series, metric, hidden, period)
 }
 function flow() {
-  return `<section class="panel network"><div class="heading"><h2>Packet flow</h2><a class="link" href="#leaderboard/paths">${d.paths.length} routes ${icon('next')}</a></div>
+  return `<section class="panel network"><div class="heading"><h2>Packet flow</h2><a class="link" href="#overview/paths">${d.paths.length} routes ${icon('next')}</a></div>
 ${orbit(d.chains, d.paths, d.total.sent, name)}
 <div class="routekey"><span>${fmt(d.total.timeouts)} timeouts</span><a href="#packets">Inspect packets ${icon('next')}</a></div></section>`
 }
-function board(kind, rows, title = 'Leaderboard', toggle = false) {
+function board(kind, rows, title, toggle = false) {
   const signer = kind === 'relayers',
     path = kind === 'paths'
   const headers = {
@@ -106,7 +108,7 @@ function board(kind, rows, title = 'Leaderboard', toggle = false) {
   return `<section class="panel board"><div class="heading"><h2>${title}</h2>${toggle ? buttons(tabs, kind, 'tab', 'tabs') : ''}</div>
  ${
    rows.length
-     ? `<div class="scroll" tabindex="0"><table><thead><tr><th>#</th><th class="left">${path ? 'Route' : signer ? 'Relayer / chain' : 'Chain'}</th>
+     ? `<div class="scroll" tabindex="0"><table><thead><tr>${signer ? '<th>#</th>' : ''}<th class="left">${path ? 'Route' : signer ? 'Relayer / chain' : 'Chain'}</th>
  ${Object.entries(headers)
    .map(
      ([k, h]) =>
@@ -117,7 +119,7 @@ function board(kind, rows, title = 'Leaderboard', toggle = false) {
    .map((r, i) => {
      const url = path ? href(r) : '#chain/' + encodeURIComponent(r.chain)
      const status = feed(r.chain)?.status
-     return `<tr><td class="rank">${String(i + 1).padStart(2, '0')}</td><td class="left">${signer ? `<button class="flat" data-action="signer" data-val="${esc(r.signer)}">${short(r.signer)}</button><br><small>${name(r.chain)}</small>` : `<a href="${url}">${path ? pair(r) : coin(r.chain)}</a>${path ? '<small>' + esc(r.source_channel) + '</small>' : status !== 'fresh' ? '<small class="gold">' + esc(status) + '</small>' : ''}`}</td>
+     return `<tr>${signer ? `<td class="rank">${String(i + 1).padStart(2, '0')}</td>` : ''}<td class="left">${signer ? `<button class="flat" data-action="signer" data-val="${esc(r.signer)}">${short(r.signer)}</button><br><small>${name(r.chain)}</small>` : `<a href="${url}">${path ? pair(r) : coin(r.chain)}</a>${path ? '<small>' + esc(r.source_channel) + '</small>' : status !== 'fresh' ? '<small class="gold">' + esc(status) + '</small>' : ''}`}</td>
  ${count(r, 'receive', 0)}${ms(r, 'receive')}${count(r, 'ack', 1)}${ms(r, 'ack')}
  ${signer ? '' : ms(r, 'roundtrip') + `<td>${spark(r.series, tint(r.chain || r.source), metric)}</td><td><a class="muted" href="${url}" aria-label="View details">${icon('chev')}</a></td>`}</tr>`
    })
@@ -127,6 +129,18 @@ function board(kind, rows, title = 'Leaderboard', toggle = false) {
        ' in this window.</p>'
  }
  <div class="caption"><span>${signer ? 'Only legs with an observed signer are ranked.' : path ? 'Each route follows the original send direction. Acks return to the source.' : 'Receives count on the destination. Acks and round trips count on the source.'}</span><button class="link" data-action="method">Measurement guide</button></div></section>`
+}
+const motion = matchMedia('(prefers-reduced-motion: reduce)')
+motion.addEventListener('change', () => {
+  if (d && route()[0] === 'chain') render()
+})
+function chainPanel(id, paths) {
+  const canMove = !motion.matches && !offline && paths.some((p) => p.sent)
+  return `<section class="panel network chain-flow"><div class="heading"><h2>Packet flow</h2>${canMove ? `<button data-action="motion" class="flat">${paused ? 'Resume' : 'Pause'} animation</button>` : ''}</div>
+ ${chainFlow(id, paths, name, href, canMove && !paused)}</section>`
+}
+function chainStats(r) {
+  return `<div class="panel chain-summary"><span>Sent <b>${fmt(r.sent)}</b></span>${legs.map((l, i) => `<span>${labels[i]} <b>${fmt(r[l].count)}</b> · ${fmt(r[l].samples)} timed</span>`).join('')}<span>Timeouts <b>${fmt(r.timeouts)}</b></span></div>`
 }
 function summary(r) {
   return `<section class="panel box"><h2>Packet observations</h2>${step('Sent', fmt(r.sent))}${legs.map((l, i) => step(labels[i], fmt(r[l].count) + '<br><small>' + fmt(r[l].samples) + ' timed</small>')).join('')}${step('Timeouts', fmt(r.timeouts))}</section>`
@@ -205,11 +219,11 @@ function method() {
   open(
     'How latency is measured',
     `<div class="stack"><p>Times use Streamer observation clocks. They include block production, propagation and reader delay. They do not measure a relayer’s signing or broadcast speed.</p>
- <div><h3 class="mint">Receive</h3><p>Send on A to receipt on B. Ranked under B.</p></div>
- <div><h3 class="purple">Acknowledgement</h3><p>Ack written on B to acknowledgement on A. Ranked under A.</p></div>
- <div><h3 class="gold">Round trip</h3><p>Send to acknowledgement on A for the same packet. Ranked under A. The trend column shows round trips.</p></div>
+ <div><h3 class="mint">Receive</h3><p>Send on A to receipt on B. Counted on B.</p></div>
+ <div><h3 class="purple">Acknowledgement</h3><p>Ack written on B to acknowledgement on A. Counted on A.</p></div>
+ <div><h3 class="gold">Round trip</h3><p>Send to acknowledgement on A for the same packet. Counted on A. The trend column shows round trips.</p></div>
  <p>Each leg counts when observed. Only matched timestamps in order contribute to latency. A dash means no timed sample. P50 is the median and P95 is the 95th percentile. Each summary pools individual samples across the selected window.</p>
- <p>Route arrows follow the send. Open a chain or route for timed sample counts. Signers appear only when Streamer can attribute a leg.</p></div>`,
+ <p>Route arrows follow the send. The chain diagram counts packets sent in each direction during the window. Moving dots show direction, not individual events. Open a chain or route for timed sample counts. Signers appear only when Streamer can attribute a leg.</p></div>`,
   )
 }
 function status() {
@@ -240,19 +254,19 @@ function render(quiet = false) {
       : d.paths.find((x) => x.source === a && x.destination === b && (!c || x.source_channel === c))
   const title =
     {
-      overview: 'Interchain overview',
-      leaderboard: 'Leaderboard',
+      overview: 'Interchain dashboard',
+      leaderboard: 'Relayer leaderboard',
       packets: 'Packet explorer',
       transfer: 'IBC transfer',
       fund: 'Fund relayers',
       chain: name(a),
       path: name(a) + ' → ' + name(b),
-    }[kind] || 'Interchain overview'
+    }[kind] || 'Interchain dashboard'
   document
     .querySelectorAll('nav a')
-    .forEach((el) => el.classList.toggle('current', el.hash === '#' + (detail ? 'leaderboard' : kind)))
+    .forEach((el) => el.classList.toggle('current', el.hash === '#' + (detail ? 'overview' : kind)))
   $('#top').innerHTML =
-    `<div class="headline"><div>${detail ? '<a class="crumb" href="#leaderboard/paths">← Leaderboard</a>' : ''}<h1>${title}</h1>${status()}</div><div class="tools">${form ? '' : buttons({ '1h': '1h', '6h': '6h', '24h': '24h', '7d': '7d' }, period, 'window')}<button class="square" data-action="refresh" aria-label="Refresh">${icon('refresh')}</button></div></div>`
+    `<div class="headline"><div>${detail ? `<a class="crumb" href="#overview/${kind === 'chain' ? 'chains' : 'paths'}">← ${kind === 'chain' ? 'Chain' : 'Route'} dashboard</a>` : ''}<h1>${title}</h1>${status()}</div><div class="tools">${form ? '' : buttons({ '1h': '1h', '6h': '6h', '24h': '24h', '7d': '7d' }, period, 'window')}<button class="square" data-action="refresh" aria-label="Refresh">${icon('refresh')}</button></div></div>`
   if (quiet && form) {
     wallet.refreshEligibility()
     return
@@ -272,23 +286,25 @@ function render(quiet = false) {
       (kind === 'path'
         ? `<div class="group channel">${esc(r.source_channel)} → ${esc(r.destination_channel)} ${rev ? `<a class="link" href="${href(rev)}">${icon('reverse')} Reverse route</a>` : ''}</div>`
         : '') +
-      `<div class="hero">${chart(r)}${summary(r)}</div>` +
+      `<div class="hero">${chart(r)}${kind === 'chain' ? chainPanel(a, paths) : summary(r)}</div>` +
       (kind === 'chain'
-        ? board('paths', paths, 'Routes') +
+        ? chainStats(r) +
+          board('paths', paths, 'Route dashboard') +
           board(
             'relayers',
             d.relayers.filter((x) => x.chain === a),
-            'Relayers',
+            'Relayer leaderboard',
           )
-        : board('relayers', r.relayers, 'Relayers') + packets())
+        : board('relayers', r.relayers, 'Relayer leaderboard') + packets())
   } else if (kind === 'packets') html = packets()
   else if (kind === 'leaderboard')
     html =
       `<div class="heading"><p>Rank by packet volume or by time to completion.</p>${buttons(metrics, metric, 'metric')}</div>` +
-      board(tab, d[tab], tabs[tab], true)
+      board('relayers', d.relayers, 'Relayers')
   else
     html =
-      `<div class="hero">${chart(d.total)}${flow()}</div>` + board(tab, d[tab], 'Leaderboard', true)
+      `<div class="hero">${chart(d.total)}${flow()}</div>` +
+      board(tab, d[tab], tab === 'chains' ? 'Chain dashboard' : 'Route dashboard', true)
   $('#view').innerHTML = html
   if (form) wallet.bind(kind)
   draw()
@@ -364,11 +380,11 @@ document.addEventListener('click', (e) => {
     case 'metric':
       metric = val
       break
+    case 'motion':
+      paused = !paused
+      break
     case 'tab':
-      if (route()[0] === 'leaderboard') {
-        location.hash = 'leaderboard/' + val
-        return
-      }
+      history.replaceState(null, '', '#overview/' + val)
       tab = val
       break
     case 'leg':
@@ -412,7 +428,8 @@ function navigate() {
   dialog.close()
   if (location.hash === '#main') return $('#main').focus()
   const [kind, a] = route()
-  tab = kind === 'leaderboard' && Object.hasOwn(tabs, a) ? a : 'chains'
+  if (kind === 'leaderboard' && Object.hasOwn(tabs, a)) history.replaceState(null, '', '#overview/' + a)
+  tab = Object.hasOwn(tabs, a) ? a : 'chains'
   page = 0
   query = ''
   scrollTo(0, 0)
@@ -432,7 +449,7 @@ setInterval(() => {
     !cfg?.demo &&
     (!$('#view').contains(document.activeElement) ||
       $('#wallet-form') ||
-      ['tab', 'metric', 'leg', 'sort'].includes(document.activeElement.dataset.action))
+      ['tab', 'metric', 'leg', 'sort', 'motion'].includes(document.activeElement.dataset.action))
   )
     update(!!d)
 }, 12000)

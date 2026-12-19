@@ -17,7 +17,7 @@ A live generator can flag the first successful transaction in a block. An aggreg
 
 ## Streamer IBC Portal
 
-[Run the standalone portal](apps/ibc/relay/cmd/streamer-portal/README.md) to compare receive and acknowledgement latency, explore chain and route leaderboards, and inspect attributed packets. The [Docker guide](apps/ibc/relay/cmd/streamer-portal/examples/README.md) covers the demo and private mTLS reader connections.
+[Run the standalone portal](apps/ibc/relay/cmd/streamer-portal/README.md) to compare receive and acknowledgement latency, explore chain and route dashboards, rank relayers, and inspect attributed packets. The [Docker guide](apps/ibc/relay/cmd/streamer-portal/examples/README.md) covers the demo and private mTLS reader connections.
 
 ## Start a reader
 
