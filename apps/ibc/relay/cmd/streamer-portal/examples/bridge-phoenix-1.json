@@ -1,0 +1,12 @@
+{
+  "bridge": {
+    "chain": "phoenix-1",
+    "rpc": "http://127.0.0.1:8871",
+    "observer": "http://127.0.0.1:8787",
+    "tls": "/identity",
+    "races": [
+      8873,
+      8883
+    ]
+  }
+}

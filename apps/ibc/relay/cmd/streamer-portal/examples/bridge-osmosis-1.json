@@ -1,0 +1,13 @@
+{
+  "bridge": {
+    "chain": "osmosis-1",
+    "rpc": "http://127.0.0.1:8871",
+    "observer": "http://127.0.0.1:8791",
+    "tls": "/identity",
+    "races": [
+      8883,
+      8893,
+      8903
+    ]
+  }
+}

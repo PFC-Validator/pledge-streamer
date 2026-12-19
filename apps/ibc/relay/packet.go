@@ -182,6 +182,31 @@ func Prepare(ctx context.Context, local, peer Source, here, there ibc.End, job J
 	if err != nil {
 		return nil, err
 	}
+	// A restored observation can predate the peer's in-memory headers.
+	// Check terminal local state before requesting historical packet data.
+	seq, err := strconv.ParseUint(e.Sequence, 10, 64)
+	if err != nil || seq == 0 || strconv.FormatUint(seq, 10) != e.Sequence {
+		return nil, errors.New("bad sequence")
+	}
+	var value []byte
+	h := int64(dst.RevisionHeight)
+	if job.Kind == "recv" {
+		receipt, err := read(ctx, local, host.PacketReceiptKey("transfer", here.Channel, seq), h)
+		if err != nil {
+			return nil, err
+		}
+		if len(receipt) > 0 {
+			return nil, ErrDone
+		}
+	} else {
+		value, err = read(ctx, local, host.PacketCommitmentKey("transfer", here.Channel, seq), h)
+		if err != nil {
+			return nil, err
+		}
+		if len(value) == 0 {
+			return nil, ErrDone
+		}
+	}
 	src, stamp, err := head(ctx, peer, there.Chain)
 	if err != nil {
 		return nil, err
@@ -200,26 +225,11 @@ func Prepare(ctx context.Context, local, peer Source, here, there ibc.End, job J
 	if err != nil {
 		return nil, err
 	}
-	h := int64(dst.RevisionHeight)
 	if job.Kind == "recv" {
 		if expired(p, dst, now) {
 			return nil, ErrDone
 		}
-		receipt, err := read(ctx, local, host.PacketReceiptKey("transfer", here.Channel, p.Sequence), h)
-		if err != nil {
-			return nil, err
-		}
-		if len(receipt) > 0 {
-			return nil, ErrDone
-		}
 	} else {
-		value, err := read(ctx, local, host.PacketCommitmentKey("transfer", here.Channel, p.Sequence), h)
-		if err != nil {
-			return nil, err
-		}
-		if len(value) == 0 {
-			return nil, ErrDone
-		}
 		if !bytes.Equal(value, channel.CommitPacket(nil, p)) {
 			return nil, errors.New("local send commitment mismatch")
 		}

@@ -1,0 +1,12 @@
+services:
+  portal:
+    image: streamer-portal:local
+    build:
+      context: ../../../../..
+      dockerfile: apps/ibc/relay/cmd/streamer-portal/Dockerfile
+      target: portal
+    command: ["-listen", ":8080", "-demo"]
+    ports: ["127.0.0.1:8908:8080"]
+    read_only: true
+    security_opt: ["no-new-privileges:true"]
+    cap_drop: [ALL]

@@ -200,6 +200,25 @@ func SubmitReserved(ctx context.Context, rpc RPC, cfg Config, msgs []sdk.Msg, re
 }
 
 func submitPacked(ctx context.Context, rpc RPC, cfg Config, n network, packed []*codec.Any, reserve func(Result) error, record func(Result) error) (out Result, err error) {
+	return submitMode(ctx, rpc, cfg, n, packed, reserve, record, 0)
+}
+
+// Probe simulates once with a preselected fee and gas ceiling. This entry
+// point never accepts signing credentials or a broadcast configuration.
+func Probe(ctx context.Context, rpc RPC, cfg Config, msgs []sdk.Msg, gas uint64) (Result, error) {
+	if cfg.Broadcast || cfg.Signer != "" || gas == 0 || gas > cfg.MaxGas {
+		return Result{}, errors.New("invalid simulation-only policy")
+	}
+	if err := cfg.Validate(); err != nil {
+		return Result{}, err
+	}
+	packed, err := pack(msgs, cfg.Address)
+	if err != nil {
+		return Result{}, err
+	}
+	return submitMode(ctx, rpc, cfg, networks[cfg.ChainID], packed, nil, nil, gas)
+}
+func submitMode(ctx context.Context, rpc RPC, cfg Config, n network, packed []*codec.Any, reserve, record func(Result) error, probeGas uint64) (out Result, err error) {
 	status, err := rpc.Status(ctx)
 	if err != nil {
 		return out, err
@@ -224,20 +243,24 @@ func submitPacked(ctx context.Context, rpc RPC, cfg Config, n network, packed []
 	if raw.BodyBytes, err = body.Marshal(); err != nil {
 		return out, err
 	}
-	if raw.AuthInfoBytes, err = info.Marshal(); err != nil {
-		return out, err
-	}
-	if out.GasUsed, err = simulate(ctx, rpc, &raw, packed); err != nil {
-		return out, err
-	}
-	if out.GasUsed > cfg.MaxGas {
-		return out, errors.New("simulated gas exceeds limit")
-	}
-	out.GasLimit = (out.GasUsed*5 + 3) / 4
-	// Rehearsal nodes can understate gas for account initialization and store writes.
-	// Keep both ceilings and the exact-fee simulation, including for new accounts.
-	if record != nil {
-		out.GasLimit = testGasLimit(out.GasUsed, cfg.MaxGas)
+	if probeGas != 0 {
+		out.GasLimit = probeGas
+	} else {
+		if raw.AuthInfoBytes, err = info.Marshal(); err != nil {
+			return out, err
+		}
+		if out.GasUsed, err = simulate(ctx, rpc, &raw, packed); err != nil {
+			return out, err
+		}
+		if out.GasUsed > cfg.MaxGas {
+			return out, errors.New("simulated gas exceeds limit")
+		}
+		out.GasLimit = (out.GasUsed*5 + 3) / 4
+		// Rehearsal nodes can understate gas for account initialization and store writes.
+		// Keep both ceilings and the exact-fee simulation, including for new accounts.
+		if record != nil {
+			out.GasLimit = testGasLimit(out.GasUsed, cfg.MaxGas)
+		}
 	}
 	if out.GasLimit > cfg.MaxGas {
 		return out, errors.New("adjusted gas exceeds limit")
@@ -249,7 +272,7 @@ func submitPacked(ctx context.Context, rpc RPC, cfg Config, n network, packed []
 	if coin.Amount.GT(cap.Amount) {
 		return out, errors.New("fee exceeds cap")
 	}
-	if !cfg.Broadcast {
+	if !cfg.Broadcast && probeGas == 0 {
 		return out, nil
 	}
 	info.Fee = &txtypes.Fee{Amount: sdk.NewCoins(coin), GasLimit: out.GasLimit}
@@ -263,6 +286,10 @@ func submitPacked(ctx context.Context, rpc RPC, cfg Config, n network, packed []
 	}
 	if used > out.GasLimit {
 		return out, errors.New("gas changed during simulation")
+	}
+	if probeGas != 0 {
+		out.GasUsed = used
+		return out, nil
 	}
 	doc := txtypes.SignDoc{BodyBytes: raw.BodyBytes, AuthInfoBytes: raw.AuthInfoBytes, ChainId: cfg.ChainID, AccountNumber: a.Info.AccountNumber}
 	signBytes, err := doc.Marshal()

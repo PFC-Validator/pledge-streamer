@@ -15,6 +15,10 @@ CometBFT host or trusted RPC
 
 A live generator can flag the first successful transaction in a block. An aggregator can count successful and failed transactions over ten committed blocks and publish a receipt that clients can resume from. The first path favors freshness and can drop work. The second persists progress and waits for gaps to be filled.
 
+## Streamer IBC Portal
+
+[Run the standalone portal](apps/ibc/relay/cmd/streamer-portal/README.md) to compare receive and acknowledgement latency, explore chain and route dashboards, rank relayers, and inspect attributed packets. The [Docker guide](apps/ibc/relay/cmd/streamer-portal/examples/README.md) covers the demo and private mTLS reader connections.
+
 ## Start a reader
 
 Use the Go version in [go.mod](go.mod). Set `RPC` to a trusted CometBFT RPC origin, `HEIGHT` to a recent retained height and `HASH` to the corresponding 64-digit hexadecimal block ID. Verify the checkpoint independently. The example uses Terra Phoenix.
@@ -63,6 +67,8 @@ Operators install up to eight modules via absolute file paths and SHA-256 digest
 See the [Phoenix failure-burst app](examples/failure-burst/) for a Wasm rule, tests and a Go client that follows the signal feed.
 
 ## Observe IBC transfers
+
+Start with the [IBC installation and monitoring guide](docs/ibc-install.md) for a local console, a two-reader setup and unsigned per-leg metrics.
 
 Use the [private IBC operator console](docs/ibc-admin.md) to monitor multiple Streamers, compare both ends of a path and review recovery requests.
 

@@ -211,7 +211,7 @@ func (b *builder) advance(from clienttypes.Height, state *tm.ConsensusState, to 
 }
 
 // Validators reads and hashes every validator page against a committed hash.
-func Validators(ctx context.Context, rpc RPC, h int64, hash []byte) (*cmtypes.ValidatorSet, error) {
+func fetchValidators(ctx context.Context, rpc RPC, h int64, hash []byte) (*cmtypes.ValidatorSet, error) {
 	const maxValidators = 10000
 	count, limit := 0, 100
 	var vals []*cmtypes.Validator

@@ -11,27 +11,40 @@ import (
 	"time"
 
 	"github.com/PFC-Validator/pledge-streamer/apps/ibc"
+	"github.com/PFC-Validator/pledge-streamer/apps/ibc/relay/light"
 	"github.com/PFC-Validator/pledge-streamer/apps/ibc/relay/tx"
 	"github.com/cosmos/cosmos-sdk/types/bech32"
 	"golang.org/x/sync/errgroup"
+	"path/filepath"
 )
 
 type Config struct {
-	IBCOnly     *IBCOnly          `json:"ibc_only,omitempty"`
-	Profile     string            `json:"profile,omitempty"`
-	Standby     bool              `json:"standby,omitempty"`
-	Chain       string            `json:"chain_id"`
-	Feed        string            `json:"feed"`
-	RPC         string            `json:"local_rpc"`
-	Mesh        Mesh              `json:"mesh"`
-	Peers       map[string]string `json:"peers"`
-	Routes      []ibc.Route       `json:"routes"`
-	Tx          *tx.Config        `json:"tx,omitempty"`
-	Journal     string            `json:"journal,omitempty"`
-	MaxAttempts int               `json:"max_attempts,omitempty"`
+	Race         *RaceConfig       `json:"race,omitempty"`
+	ExecutionRPC string            `json:"execution_rpc,omitempty"`
+	IBCOnly      *IBCOnly          `json:"ibc_only,omitempty"`
+	Profile      string            `json:"profile,omitempty"`
+	Standby      bool              `json:"standby,omitempty"`
+	Chain        string            `json:"chain_id"`
+	Feed         string            `json:"feed"`
+	RPC          string            `json:"local_rpc"`
+	Mesh         Mesh              `json:"mesh"`
+	Peers        map[string]string `json:"peers"`
+	Routes       []ibc.Route       `json:"routes"`
+	Tx           *tx.Config        `json:"tx,omitempty"`
+	Journal      string            `json:"journal,omitempty"`
+	MaxAttempts  int               `json:"max_attempts,omitempty"`
 }
 
 func (c Config) validate(live bool) (string, error) {
+	if c.Race != nil && !c.Race.validAddress() {
+		return "", errors.New("race.listen requires 127.0.0.1 and an unprivileged port")
+	}
+	if c.Race != nil && (live || c.Standby || c.IBCOnly != nil || c.Profile != "" || !c.Race.validMode(c.Tx) || !filepath.IsAbs(c.Race.File) || len(c.Routes) != 1 || c.Routes[0].A.Chain != c.Chain || len(c.Peers) != 1 || c.Peers[c.Routes[0].B.Chain] == "") {
+		return "", errors.New("race tracking requires one oriented unsigned simulation pair")
+	}
+	if c.ExecutionRPC != "" && (c.Chain != "secret-4" || c.IBCOnly != nil || c.Standby || c.Profile != "" || !validEndpoint(c.ExecutionRPC, false)) {
+		return "", errors.New("external execution requires a separate Secret worker and explicit HTTPS endpoint")
+	}
 	if c.IBCOnly != nil {
 		return "", c.validateOnly(live)
 	}
@@ -73,11 +86,14 @@ func (c Config) validate(live bool) (string, error) {
 }
 
 type worker struct {
-	cfg    Config
-	signer string
-	local  *endpoint
-	peers  map[string]*endpoint
-	ledger *ledger
+	validators light.ValidatorCache
+	cfg        Config
+	signer     string
+	local      *endpoint
+	target     Source
+	execution  executionNode
+	peers      map[string]*endpoint
+	ledger     *ledger
 }
 
 func Run(ctx context.Context, c Config, live bool) error {
@@ -99,7 +115,15 @@ func Run(ctx context.Context, c Config, live bool) error {
 	if err != nil {
 		return err
 	}
-	w := &worker{cfg: c, signer: signer, local: n, peers: map[string]*endpoint{}}
+	w := &worker{cfg: c, signer: signer, local: n, target: n, execution: n, peers: map[string]*endpoint{}}
+	if c.ExecutionRPC != "" {
+		execution, err := externalNode(c.ExecutionRPC, n)
+		if err != nil {
+			return err
+		}
+		w.execution = execution
+		w.target = verifiedTarget{n}
+	}
 	for id, addr := range c.Peers {
 		peer, err := connect(id, addr, addr, tlsConf.Clone())
 		if err != nil {
@@ -114,7 +138,12 @@ func Run(ctx context.Context, c Config, live bool) error {
 		}
 		defer w.ledger.lock.Close()
 	}
-	srv := &http.Server{Addr: c.Mesh.Listen, TLSConfig: tlsConf, Handler: peerHandler(n, n.snapshot), ReadHeaderTimeout: 3 * time.Second, ReadTimeout: 5 * time.Second, WriteTimeout: 10 * time.Second, IdleTimeout: 30 * time.Second, MaxHeaderBytes: 16384}
+	hub := &feedHub{changed: make(chan struct{})}
+	feed := n.snapshot
+	if c.Race != nil {
+		feed = hub.get
+	}
+	srv := &http.Server{Addr: c.Mesh.Listen, TLSConfig: tlsConf, Handler: peerHandler(n, feed), ReadHeaderTimeout: 3 * time.Second, ReadTimeout: 5 * time.Second, WriteTimeout: 10 * time.Second, IdleTimeout: 30 * time.Second, MaxHeaderBytes: 16384}
 	g, run := errgroup.WithContext(ctx)
 	g.Go(func() error {
 		err := srv.ListenAndServeTLS("", "")
@@ -124,7 +153,14 @@ func Run(ctx context.Context, c Config, live bool) error {
 		return err
 	})
 	g.Go(func() error { <-run.Done(); return srv.Close() })
-	g.Go(func() error { return w.loop(run) })
+	if c.Race != nil {
+		g.Go(func() error { return w.runRaces(run, hub) })
+	} else {
+		g.Go(func() error { return w.loop(run) })
+	}
+	if c.Tx != nil && !live {
+		g.Go(func() error { return w.probe(run) })
+	}
 	return g.Wait()
 }
 
@@ -177,7 +213,7 @@ func terminal(j Job, s ibc.Snapshot) bool {
 func (w *worker) attempt(ctx context.Context, r ibc.Route, j Job) error {
 	ctx, cancel := context.WithTimeout(ctx, 18*time.Second)
 	defer cancel()
-	msgs, err := Prepare(ctx, w.local, w.peers[r.B.Chain], r.A, r.B, j, w.signer)
+	msgs, err := Prepare(ctx, w.target, w.peers[r.B.Chain], r.A, r.B, j, w.signer)
 	if err != nil {
 		return err
 	}
@@ -185,7 +221,7 @@ func (w *worker) attempt(ctx context.Context, r ibc.Route, j Job) error {
 		slog.Info("verified packet", "id", j.id(), "updates", len(msgs)-1)
 		return nil
 	}
-	result, err := tx.SubmitReserved(ctx, w.local, *w.cfg.Tx, msgs, func(res tx.Result) error {
+	result, err := tx.SubmitReserved(ctx, w.execution, *w.cfg.Tx, msgs, func(res tx.Result) error {
 		if w.ledger == nil {
 			return errors.New("live ledger required")
 		}
@@ -238,7 +274,7 @@ func (w *worker) loop(ctx context.Context) error {
 				return errors.New("journal persistence failed")
 			}
 			if l.Pending != "" {
-				if err = l.confirm(ctx, w.local, local.Blocks[len(local.Blocks)-1].Height); err != nil {
+				if err = l.confirm(ctx, w.execution, local.Blocks[len(local.Blocks)-1].Height); err != nil {
 					warn("confirmation", err)
 				}
 				if l.Pending != "" {

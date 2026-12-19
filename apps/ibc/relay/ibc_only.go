@@ -109,8 +109,13 @@ type onlyStatus struct {
 	Unproven    int64     `json:"unproven_hints"`
 	Broadcast   bool      `json:"broadcast"`
 }
+type resultAnchor struct {
+	Height int64
+	Hash   cbytes.HexBytes
+}
 type checkpointOnly struct {
-	ProofOnly bool `json:"proof_only,omitempty"`
+	Results   []resultAnchor `json:"results,omitempty"`
+	ProofOnly bool           `json:"proof_only,omitempty"`
 	Chain     string
 	Pin       string
 	Header    cm.SignedHeader
@@ -121,16 +126,19 @@ type checkedBlock struct {
 	validators *cm.ValidatorSet
 }
 type onlyReader struct {
-	cfg      Config
-	sources  []Source
-	observer *ibc.Observer
-	onCommit func(ibc.Snapshot)
+	published ibc.Snapshot
+	recent    map[int64]*recentReads
+	cfg       Config
+	sources   []Source
+	observer  *ibc.Observer
+	onCommit  func(ibc.Snapshot)
 	// Only the sync loop mutates the trust chain. Published headers are immutable.
 	last    *checkedBlock
 	mu      sync.RWMutex
 	status  onlyStatus
 	active  int
 	history map[int64]*checkedBlock
+	anchors map[int64]cbytes.HexBytes
 }
 
 func (o *onlyReader) ready() bool {
@@ -142,7 +150,12 @@ func (o *onlyReader) snapshot(context.Context) (ibc.Snapshot, error) {
 	if o.cfg.IBCOnly.ProofOnly || !o.ready() {
 		return ibc.Snapshot{}, errors.New("verified source not ready")
 	}
-	return o.observer.Snapshot(), nil
+	o.mu.RLock()
+	defer o.mu.RUnlock()
+	snap := o.published
+	snap.Blocks = append([]ibc.Clock{}, snap.Blocks...)
+	snap.Events = append([]ibc.Event{}, snap.Events...)
+	return snap, nil
 }
 
 func (o *onlyReader) restore() error {
@@ -163,12 +176,42 @@ func (o *onlyReader) restore() error {
 			return e
 		}
 	}
+	if len(x.Results) > ibc.MaxEvents {
+		return errors.New("too many result anchors")
+	}
+	o.anchors = make(map[int64]cbytes.HexBytes)
+	for _, a := range x.Results {
+		if a.Height < 1 || a.Height >= x.Header.Height || len(a.Hash) != 32 || o.anchors[a.Height] != nil {
+			return errors.New("invalid result anchor")
+		}
+		o.anchors[a.Height] = a.Hash
+	}
+	o.history[x.Header.Height] = &checkedBlock{header: x.Header}
 	o.last = &checkedBlock{header: x.Header}
 	return nil
 }
 func (o *onlyReader) save(h cm.SignedHeader) error {
 	cfg := o.cfg.IBCOnly
-	b, e := cjson.Marshal(checkpointOnly{cfg.ProofOnly, o.cfg.Chain, cfg.Hash, h, o.observer.Snapshot()})
+	// Retain the verified H+1 results root for each observed packet height.
+	// Full headers and validator sets stay in the live ring only.
+	x := checkpointOnly{ProofOnly: cfg.ProofOnly, Chain: o.cfg.Chain, Pin: cfg.Hash, Header: h, Snapshot: o.observer.Snapshot()}
+	seen := make(map[int64]bool)
+	for _, ev := range x.Snapshot.Events {
+		if seen[ev.Height] {
+			continue
+		}
+		seen[ev.Height] = true
+		hash := o.anchors[ev.Height]
+		if ev.Height == h.Height-1 {
+			hash = h.LastResultsHash
+		} else if b := o.history[ev.Height+1]; b != nil {
+			hash = b.header.LastResultsHash
+		}
+		if len(hash) == 32 {
+			x.Results = append(x.Results, resultAnchor{ev.Height, hash})
+		}
+	}
+	b, e := cjson.Marshal(x)
 	if e != nil {
 		return e
 	}
@@ -252,11 +295,12 @@ func (o *onlyReader) checked(ctx context.Context, n Source, h *int64, prev *chec
 // Always request the actual proof, including for channel and connection
 // metadata that a full node would normally read from its own store.
 type checkedStore struct {
+	recent *recentReads
 	source Source
 	header cm.SignedHeader
 }
 
-func (s checkedStore) ABCIQueryWithOptions(ctx context.Context, path string, key cbytes.HexBytes, opts rpc.ABCIQueryOptions) (*core.ResultABCIQuery, error) {
+func (s checkedStore) verified(ctx context.Context, path string, key cbytes.HexBytes, opts rpc.ABCIQueryOptions) (*core.ResultABCIQuery, error) {
 	if path != "/store/ibc/key" || len(key) == 0 || opts.Height != s.header.Height-1 || opts.Height < 2 {
 		return nil, errors.New("unverified query height or path")
 	}
@@ -350,7 +394,8 @@ func (o *onlyReader) step(ctx context.Context, index int, block blockHint) error
 	if matched && !bytes.Equal(block.block.Hash(), tip.header.Header.Hash()) {
 		return errors.New("P2P block differs from verified header")
 	}
-	s := checkedStore{n, tip.header}
+	cache := &recentReads{}
+	s := checkedStore{cache, n, tip.header}
 	h := tip.header.Height - 1
 	status := o.state()
 	if status.Provider != o.cfg.IBCOnly.Providers[index] || status.ProofHeight == 0 || h-status.ProofHeight >= 10 {
@@ -375,7 +420,7 @@ func (o *onlyReader) step(ctx context.Context, index int, block blockHint) error
 	var ok, bad int64
 	status.ProofOnly = o.cfg.IBCOnly.ProofOnly
 	if !status.ProofOnly {
-		res, e := n.BlockResults(ctx, &h)
+		res, e := resultRead(ctx, n, h)
 		if e != nil {
 			return fmt.Errorf("results: %w", e)
 		}
@@ -385,6 +430,9 @@ func (o *onlyReader) step(ctx context.Context, index int, block blockHint) error
 		raw, e := cjson.Marshal(res)
 		if e != nil {
 			return e
+		}
+		if len(raw) <= 2<<20 {
+			cache.results = res
 		}
 		o.observer.Observe(o.cfg.Chain, h, "rpc", tip.header.Time, raw)
 		snap := o.observer.Snapshot()
@@ -412,6 +460,9 @@ func (o *onlyReader) step(ctx context.Context, index int, block blockHint) error
 	status.Unproven += bad
 	o.last = tip
 	o.mu.Lock()
+	if !status.ProofOnly {
+		o.publish(o.observer.Snapshot(), tip.header.Height, cache)
+	}
 	o.status = status
 	o.active = index
 	o.history[status.Height] = tip
@@ -440,7 +491,10 @@ func (o *onlyReader) step(ctx context.Context, index int, block blockHint) error
 }
 
 func checkResults(res *core.ResultBlockResults, tip cm.SignedHeader) error {
-	if res == nil || res.Height != tip.Height-1 {
+	return checkResultRoot(res, tip.Height-1, tip.LastResultsHash)
+}
+func checkResultRoot(res *core.ResultBlockResults, height int64, hash []byte) error {
+	if res == nil || res.Height != height {
 		return errors.New("wrong result height")
 	}
 	for _, tx := range res.TxsResults {
@@ -448,7 +502,7 @@ func checkResults(res *core.ResultBlockResults, tip cm.SignedHeader) error {
 			return errors.New("missing tx result")
 		}
 	}
-	if !bytes.Equal(cm.NewResults(res.TxsResults).Hash(), tip.LastResultsHash) {
+	if !bytes.Equal(cm.NewResults(res.TxsResults).Hash(), hash) {
 		return errors.New("transaction results hash mismatch")
 	}
 	return nil
@@ -497,14 +551,41 @@ func (o *onlyReader) BlockResults(ctx context.Context, h *int64) (*core.ResultBl
 	}
 	next := *h + 1
 	b, n, e := o.lookup(&next)
+	var hash []byte
+	if e == nil {
+		hash = b.header.LastResultsHash
+		if c := o.reads(next); c != nil && c.results != nil {
+			return c.results, nil
+		}
+	} else {
+		tip, active, err := o.lookup(nil)
+		if err != nil || *h < 1 || *h >= tip.header.Height || tip.header.Height-*h > ibc.MaxBlocks {
+			return nil, e
+		}
+		n = active
+		hash = o.anchors[*h]
+		if len(hash) != 32 {
+			// Legacy checkpoints lack roots. Reverify the exact header from the configured pin.
+			if next <= o.cfg.IBCOnly.Height {
+				return nil, e
+			}
+			now := time.Now()
+			pin, err := o.checked(ctx, n, &o.cfg.IBCOnly.Height, nil, now)
+			if err != nil {
+				return nil, err
+			}
+			historical, err := o.checked(ctx, n, &next, pin, now)
+			if err != nil {
+				return nil, err
+			}
+			hash = historical.header.LastResultsHash
+		}
+	}
+	r, e := resultRead(ctx, n, *h)
 	if e != nil {
 		return nil, e
 	}
-	r, e := n.BlockResults(ctx, h)
-	if e != nil {
-		return nil, e
-	}
-	return r, checkResults(r, b.header)
+	return r, checkResultRoot(r, *h, hash)
 }
 func (o *onlyReader) ABCIQueryWithOptions(ctx context.Context, path string, key cbytes.HexBytes, opts rpc.ABCIQueryOptions) (*core.ResultABCIQuery, error) {
 	next := opts.Height + 1
@@ -512,7 +593,19 @@ func (o *onlyReader) ABCIQueryWithOptions(ctx context.Context, path string, key 
 	if e != nil {
 		return nil, e
 	}
-	return (checkedStore{n, b.header}).ABCIQueryWithOptions(ctx, path, key, opts)
+	return (checkedStore{o.reads(next), n, b.header}).ABCIQueryWithOptions(ctx, path, key, opts)
+}
+
+// Keep the packet cursor close to the tip when block hints disappear.
+// A caught-up reader only polls commit. Results still require H+1.
+func packetPollDelay(age time.Duration, waiting bool) time.Duration {
+	if waiting {
+		return 500 * time.Millisecond
+	}
+	if age > 10*time.Second {
+		return 200 * time.Millisecond
+	}
+	return time.Second
 }
 
 func (o *onlyReader) loop(ctx context.Context, blocks <-chan blockHint) error {
@@ -571,6 +664,9 @@ func (o *onlyReader) loop(ctx context.Context, blocks <-chan blockHint) error {
 			if time.Since(o.last.header.Time) > 25*time.Second || hint.block != nil && hint.block.Height > o.last.header.Height {
 				delay = 200 * time.Millisecond
 			}
+		}
+		if (success || waiting) && !o.cfg.IBCOnly.ProofOnly && o.last != nil && o.onCommit == nil {
+			delay = min(delay, packetPollDelay(time.Since(o.last.header.Time), waiting))
 		}
 		if !success && !waiting && o.onCommit != nil {
 			select {
