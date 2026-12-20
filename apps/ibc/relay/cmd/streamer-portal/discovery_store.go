@@ -98,6 +98,7 @@ func (a *Analytics) loadDiscovery() error {
 					d.packets[path] = rows
 				}
 				prior, found := rows[seq]
+				prior.Estimated = prior.Estimated || t.Estimated
 				if !found {
 					d.count++
 				}

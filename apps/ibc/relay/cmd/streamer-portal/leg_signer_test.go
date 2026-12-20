@@ -151,3 +151,31 @@ func TestLegacyRecoveryRequiresExactOutcome(t *testing.T) {
 	require.Zero(t, a.creditAt("dst", h, w, at))
 	require.Equal(t, signerA, a.report(now, 60000, "", "").Relayers[0].Signer)
 }
+
+func TestReaderRestartAndExternalHistoryBound(t *testing.T) {
+	now := time.Now()
+	a, _ := NewAnalytics([]Feed{{Chain: "dst"}}, "")
+	require.NoError(t, a.setCounterparties(nil))
+	h := a.health["dst"]
+	h.Status = "fresh"
+	h.Mode = "embedded"
+	h.Height = 3000
+	a.health["dst"] = h
+	a.bridgeGap("dst", 9, 10, now.UnixMilli())
+	jobs := a.work("dst", map[int64]retry{}, now)
+	require.Len(t, jobs, 1)
+	require.True(t, jobs[0].missingClock)
+	raw := outcomes(relayResult(ibc.Receive, "transfer", "1", "0", signerB))
+	require.True(t, a.replay("dst", 10, now.UnixMilli()-1, raw, true))
+	w, _ := outcomeSigners(raw, 10)
+	require.Equal(t, 1, a.creditBlock("dst", 10, w))
+	r := a.report(now.UnixMilli(), 60000, "", "")
+	require.Equal(t, 1, r.Discovered[0].Estimated)
+	require.Equal(t, 0, r.Discovered[0].Receive.Samples)
+	require.Equal(t, 1, r.Discovered[0].Receive.Count)
+	require.Empty(t, a.discovery.repairs["dst"])
+	h.Mode = "verified external"
+	a.health["dst"] = h
+	a.storeEvent("dst", ibc.Observation{Kind: ibc.Receive, SrcPort: "transfer", DstPort: "transfer", SrcChannel: "channel-2", DstChannel: "channel-1", Sequence: "2", Seen: now.UnixMilli() - 1, Height: 100})
+	require.Empty(t, a.work("dst", map[int64]retry{}, now))
+}

@@ -138,3 +138,10 @@ direction and sequence. Each reader makes at most one historical request
 per 300 ms with a three-second timeout and five candidate heights per group.
 Pruned results and ambiguous events stay unknown. External readers use only
 their retained verified clocks, with no unverified RPC fallback.
+
+The bridge-results adapter replays a skipped range when a reader restarts,
+including a 32-block lookback before a fresh reader window if the old cursor
+already advanced. A missing local clock can use the authenticated H+1 commit
+time for passive activity counts only. Such packets are labeled and excluded
+from all latency samples. Verified external readers skip signer lookups beyond
+their 2,048-block result window. An unrecoverable gap stays visible.

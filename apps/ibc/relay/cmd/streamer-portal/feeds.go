@@ -375,6 +375,12 @@ func (a *Analytics) ingest(s ibc.Snapshot, h *feedHealth, now int64) string {
 	if a.discovery.clocks != nil {
 		if a.discovery.clocks[s.Chain] == nil {
 			a.restoreHeights(s)
+			// Older portal versions advanced the cursor over a reader
+			// restart. Recheck the short boundary once on startup.
+			first := s.Blocks[0].Height
+			if a.adapters[s.Chain] != nil && h.discoveryHealth.Height >= first && len(s.Blocks) < ibc.MaxBlocks && first > 33 {
+				a.bridgeGap(s.Chain, first-33, first-1, now)
+			}
 		}
 		a.discovery.clocks[s.Chain] = s.Blocks
 	}
@@ -440,6 +446,18 @@ func (a *Analytics) poll(ctx context.Context, f Feed) {
 			cancel()
 			batch := adapter.obs.Discovery(h.discoveryHealth.Height)
 			a.mu.Lock()
+			// Recover pauses in a bridge adapter from its committed results,
+			// including after a reader reset that discarded local clocks.
+			if h.discoveryHealth.Height > 0 && batch.Height > h.discoveryHealth.Height {
+				prev := h.discoveryHealth.Height
+				for _, c := range adapter.obs.Snapshot().Blocks {
+					if c.Height <= prev {
+						continue
+					}
+					a.bridgeGap(f.Chain, prev, c.Height-1, time.Now().UnixMilli())
+					prev = c.Height
+				}
+			}
 			h.discoveryHealth.Status = a.ingestDiscovery(batch, &h, time.Now().UnixMilli())
 			if batch.Height == 0 {
 				h.discoveryHealth.Status = "unavailable"

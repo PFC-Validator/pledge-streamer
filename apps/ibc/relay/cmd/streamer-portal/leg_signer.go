@@ -93,9 +93,10 @@ func outcomeSigners(raw []byte, h int64) (map[legKey]string, bool) {
 }
 
 type blockWork struct {
-	height   int64
-	repairAt int64
-	latest   int64
+	height       int64
+	repairAt     int64
+	missingClock bool
+	latest       int64
 }
 type retry struct {
 	until time.Time
@@ -113,7 +114,11 @@ func (a *Analytics) work(chain string, attempts map[int64]retry, now time.Time) 
 	}
 	pending := map[int64]blockWork{}
 	add := func(height, at int64, signer string, repair bool) {
-		if height <= 0 || height > h.Height || at <= now.UnixMilli()-retentionMS || signer != "" {
+		if height <= 0 || height > h.Height || (at != missingClock && at <= now.UnixMilli()-retentionMS) || signer != "" {
+			return
+		}
+		// External result roots are retained for MaxBlocks, including H+1.
+		if h.Mode == "verified external" && h.Height-height >= ibc.MaxBlocks {
 			return
 		}
 		b := pending[height]
@@ -121,6 +126,7 @@ func (a *Analytics) work(chain string, attempts map[int64]retry, now time.Time) 
 		b.latest = max(at, b.latest)
 		if repair {
 			b.repairAt = at
+			b.missingClock = at == missingClock
 		}
 		pending[height] = b
 	}
@@ -256,7 +262,11 @@ func (a *Analytics) enrich(ctx context.Context, f Feed) {
 			cancel()
 			winners, ok := outcomeSigners(raw, h)
 			if ok && job.repairAt != 0 {
-				ok = a.repair(f.Chain, h, job.repairAt, raw)
+				seen := job.repairAt
+				if job.missingClock {
+					seen = commitEstimate(ctx, &m, f.Chain, h)
+				}
+				ok = seen > 0 && a.replay(f.Chain, h, seen, raw, job.missingClock)
 			}
 			if ok {
 				a.creditBlock(f.Chain, h, winners)
