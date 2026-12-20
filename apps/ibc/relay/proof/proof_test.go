@@ -155,3 +155,22 @@ func TestRejectMismatches(t *testing.T) {
 	rpc.alter = func(q *ctypes.ResultABCIQuery) { q.Response.Value = nil }
 	invalid("timeout", p, ack, 3)
 }
+
+func TestVerifyOriginalPacket(t *testing.T) {
+	q, p, _, root := fixture(t)
+	msg, err := Build(t.Context(), q, "recv", p, nil, clienttypes.NewHeight(1, 3), root, "observer")
+	if err != nil {
+		t.Fatal(err)
+	}
+	b := msg.(*channeltypes.MsgRecvPacket).ProofCommitment
+	if err = VerifyPacket(p, root, b); err != nil {
+		t.Fatal(err)
+	}
+	if VerifyPacket(p, make([]byte, 32), b) == nil || VerifyPacket(p, root, b[:10]) == nil {
+		t.Fatal("accepted bad evidence")
+	}
+	p.Data = append(p.Data, ' ')
+	if VerifyPacket(p, root, b) == nil {
+		t.Fatal("accepted changed packet")
+	}
+}

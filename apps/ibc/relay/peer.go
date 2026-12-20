@@ -228,3 +228,6 @@ func readOnlyHandler(node Source, snapshot func(context.Context) (ibc.Snapshot, 
 		mux.ServeHTTP(w, r)
 	})
 }
+
+// TLSConfig loads a dedicated mutual TLS trust domain.
+func (m Mesh) TLSConfig() (*tls.Config, error) { return m.config() }

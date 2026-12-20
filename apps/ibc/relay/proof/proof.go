@@ -103,3 +103,21 @@ func Build(ctx context.Context, rpc Querier, kind string, packet channeltypes.Pa
 		return channeltypes.NewMsgTimeout(packet, packet.Sequence, data, height, signer), nil
 	}
 }
+
+// VerifyPacket checks the original bytes at the exact ICS-04 source path.
+// Callers must separately authenticate the root and bind the counterparty,
+// since the commitment value does not include destination port or channel.
+func VerifyPacket(p channeltypes.Packet, root, encoded []byte) error {
+	if len(root) != sha256.Size || len(encoded) == 0 || len(encoded) > 128<<10 || p.SourcePort != "transfer" || p.DestinationPort != "transfer" {
+		return errors.New("invalid packet evidence")
+	}
+	if err := p.ValidateBasic(); err != nil {
+		return err
+	}
+	var m commitmenttypes.MerkleProof
+	if err := m.Unmarshal(encoded); err != nil {
+		return err
+	}
+	k := host.PacketCommitmentKey(p.SourcePort, p.SourceChannel, p.Sequence)
+	return m.VerifyMembership(commitmenttypes.GetSDKSpecs(), commitmenttypes.NewMerkleRoot(root), commitmenttypes.NewMerklePath("ibc", string(k)), channeltypes.CommitPacket(nil, p))
+}
