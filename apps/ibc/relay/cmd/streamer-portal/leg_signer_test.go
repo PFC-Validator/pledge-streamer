@@ -119,3 +119,35 @@ func TestPreviouslyHiddenPairedRoute(t *testing.T) {
 	require.Equal(t, 1, r.Discovered[0].Active)
 	require.Equal(t, 0, r.PacketCount)
 }
+
+func TestLegacyRecoveryRequiresExactOutcome(t *testing.T) {
+	now := time.Now().UnixMilli()
+	a, _ := NewAnalytics([]Feed{{Chain: "dst"}}, "")
+	require.NoError(t, a.setCounterparties(nil))
+	k := legKey{ibc.Receive, "transfer", "channel-1", "transfer", "channel-5", "1"}
+	at := now - 4000
+	a.storeEvent("dst", ibc.Observation{Kind: k.Kind, SrcPort: k.SP, DstPort: k.DP, SrcChannel: k.SC, DstChannel: k.DC, Sequence: k.Sequence, Seen: at})
+	a.discovery.clocks["dst"] = []ibc.Clock{{Height: 5, Seen: now - 8000}, {Height: 13, Seen: now}}
+	jobs := a.legacyJobs("dst", now)
+	require.Len(t, jobs, 1)
+	require.EqualValues(t, 9, jobs[0].guess)
+	read := func(method string, h int64) []byte {
+		if method == "commit" {
+			return []byte(fmt.Sprintf(`{"signed_header":{"header":{"height":"%d","chain_id":"dst","time":"%s"}}}`, h, time.UnixMilli(at-1000).UTC().Format(time.RFC3339Nano)))
+		}
+		if h == 9 {
+			return []byte(`{"height":"9","txs_results":[]}`)
+		}
+		return outcomes(relayResult(ibc.Receive, "transfer", "1", "0", signerA))
+	}
+	wrong, _ := jobs[0].locate("other", read)
+	require.Zero(t, wrong)
+	h, w := jobs[0].locate("dst", read)
+	require.EqualValues(t, 10, h)
+	require.Equal(t, signerA, w[k])
+	require.Zero(t, a.creditAt("dst", h, w, at+1))
+	require.Equal(t, 1, a.creditAt("dst", h, w, at))
+	require.Empty(t, a.legacyJobs("dst", now))
+	require.Zero(t, a.creditAt("dst", h, w, at))
+	require.Equal(t, signerA, a.report(now, 60000, "", "").Relayers[0].Signer)
+}
