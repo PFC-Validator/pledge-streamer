@@ -11,6 +11,7 @@ import (
 	"net/url"
 	"sort"
 	"strconv"
+	"strings"
 	"sync"
 	"time"
 	"unicode"
@@ -35,9 +36,10 @@ type memoResult struct {
 	until  time.Time
 }
 type memoReader struct {
+	onBlock              func()
 	samples              bool
 	chain, local, blocks string
-	client               *http.Client
+	client, localClient  *http.Client
 	mu                   sync.Mutex
 	cache                map[memoKey]memoResult
 }
@@ -72,18 +74,26 @@ func cleanMemo(s string) string {
 // Accept relay-only batches with an exact packet and signer match. In
 // particular, neither MsgTransfer nor a memo inside packet data qualifies.
 func relayMemo(tx []byte, k memoKey) string {
+	text, _ := verifiedLabel(tx, k, "transfer", "transfer")
+	return text
+}
+
+// Empty is a positive observation. Never expose nonempty mixed transaction
+// memos, even when a matching receive is present.
+func verifiedLabel(tx []byte, k memoKey, sp, dp string) (string, string) {
 	if len(tx) > 1<<20 {
-		return ""
+		return "", ""
 	}
 	var raw txtypes.TxRaw
 	var body txtypes.TxBody
-	if raw.Unmarshal(tx) != nil || body.Unmarshal(raw.BodyBytes) != nil || len(body.Messages) > 128 || body.Memo == "" {
-		return ""
+	if raw.Unmarshal(tx) != nil || body.Unmarshal(raw.BodyBytes) != nil || len(body.Messages) > 128 {
+		return "", ""
 	}
+	mixed := false
 	matches := 0
 	for _, m := range body.Messages {
 		if m == nil {
-			return ""
+			return "", ""
 		}
 		var packet channel.Packet
 		var kind, signer string
@@ -93,26 +103,33 @@ func relayMemo(tx []byte, k memoKey) string {
 		case "/ibc.core.channel.v1.MsgRecvPacket":
 			var v channel.MsgRecvPacket
 			if v.Unmarshal(m.Value) != nil {
-				return ""
+				return "", ""
 			}
 			kind, packet, signer = "recv", v.Packet, v.Signer
 		case "/ibc.core.channel.v1.MsgAcknowledgement":
 			var v channel.MsgAcknowledgement
 			if v.Unmarshal(m.Value) != nil {
-				return ""
+				return "", ""
 			}
 			kind, packet, signer = "ack", v.Packet, v.Signer
 		default:
-			return ""
+			mixed = true
+			continue
 		}
-		if kind == k.kind && signer == k.signer && packet.SourcePort == "transfer" && packet.DestinationPort == "transfer" && packet.SourceChannel == k.src && packet.DestinationChannel == k.dst && strconv.FormatUint(packet.Sequence, 10) == k.sequence {
+		if kind == k.kind && signer == k.signer && packet.SourcePort == sp && packet.DestinationPort == dp && packet.SourceChannel == k.src && packet.DestinationChannel == k.dst && strconv.FormatUint(packet.Sequence, 10) == k.sequence {
 			matches++
 		}
 	}
 	if matches != 1 {
-		return ""
+		return "", ""
 	}
-	return cleanMemo(body.Memo)
+	if strings.TrimSpace(body.Memo) == "" {
+		return "", "empty"
+	}
+	if mixed || cleanMemo(body.Memo) == "" {
+		return "", "excluded"
+	}
+	return body.Memo, "verified"
 }
 
 func (m *memoReader) read(ctx context.Context, origin, method string, height int64, out any) bool {
@@ -122,7 +139,11 @@ func (m *memoReader) read(ctx context.Context, origin, method string, height int
 		return false
 	}
 	req.Header.Set("Content-Type", "application/json")
-	res, e := m.client.Do(req)
+	client := m.client
+	if method == "commit" && m.localClient != nil {
+		client = m.localClient
+	}
+	res, e := client.Do(req)
 	if e != nil {
 		return false
 	}
@@ -158,6 +179,9 @@ func (m *memoReader) transactions(ctx context.Context, h int64) (cm.Txs, bool) {
 			Header cm.Header `json:"header"`
 			Data   cm.Data   `json:"data"`
 		} `json:"block"`
+	}
+	if m.onBlock != nil {
+		m.onBlock()
 	}
 	if !m.read(ctx, m.blocks, "block", h, &b) {
 		return nil, false

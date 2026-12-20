@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"sort"
 	"strconv"
+	"strings"
 	"time"
 )
 
@@ -23,6 +24,10 @@ type packetKey struct {
 	Sequence string `json:"sequence"`
 }
 type packet struct {
+	RecvPosition int    `json:"recv_position,omitempty"`
+	AckPosition  int    `json:"ack_position,omitempty"`
+	RecvEvidence string `json:"recv_memo_evidence,omitempty"`
+	AckEvidence  string `json:"ack_memo_evidence,omitempty"`
 	packetKey
 	SendHeight     int64  `json:"send_height"`
 	RecvHeight     int64  `json:"recv_height"`
@@ -233,6 +238,10 @@ func (a *Analytics) report(now, window int64, source, destination string) analyt
 		if h.RepairPending > 0 {
 			report.DiscoveryTruncated = true
 		}
+		if f.MemoRPC != "" {
+			m := a.memoStats[f.Chain]
+			h.Memo = &m
+		}
 		report.Feeds = append(report.Feeds, h)
 		row := &chainScore{Chain: f.Chain, signers: signerIndex{}}
 		row.init(begin, width)
@@ -301,17 +310,17 @@ func (a *Analytics) report(now, window int64, source, destination string) analyt
 				s.Roundtrip.add(p.Roundtrip)
 			}
 		})
-		credit := func(at int64, chain, signer, memo, sample string, ack bool, value *int64) {
+		credit := func(at int64, chain, signer, memo, sample, evidence string, ack bool, value *int64) {
 			if at <= begin || at <= 0 || signer == "" {
 				return
 			}
 			signers.add(chain, signer, ack, value)
 			path.signers.add(chain, signer, ack, value)
 			chains[chain].signers.add(chain, signer, ack, value)
-			a.creditLeg(discoveredPath{packetPath: p.packetPath}, chain, signer, memo, sample, ack, value, &report.attribution, &path.attribution, &chains[chain].attribution)
+			a.creditLeg(discoveredPath{packetPath: p.packetPath}, chain, signer, memo, sample, evidence, ack, value, &report.attribution, &path.attribution, &chains[chain].attribution)
 		}
-		credit(p.Recv, p.Destination, p.RecvSigner, p.RecvMemo, p.RecvSample, false, p.Receive)
-		credit(p.Acknowledged, p.Source, p.AckSigner, p.AckMemo, p.AckSample, true, p.Ack)
+		credit(p.Recv, p.Destination, p.RecvSigner, p.RecvMemo, p.RecvSample, p.RecvEvidence, false, p.Receive)
+		credit(p.Acknowledged, p.Source, p.AckSigner, p.AckMemo, p.AckSample, p.AckEvidence, true, p.Ack)
 	}
 	total.finish()
 	report.Total = total.stats
@@ -402,6 +411,9 @@ func (a *Analytics) render(path string, hours int64, src, dst string) []byte {
 func (r analyticsReport) metrics() []byte {
 	var b bytes.Buffer
 	for _, f := range r.Feeds {
+		if m := f.Memo; m != nil {
+			fmt.Fprintf(&b, "streamer_portal_memo_headers_total{chain=%q} %d\nstreamer_portal_memo_results_total{chain=%q} %d\nstreamer_portal_memo_blocks_total{chain=%q} %d\nstreamer_portal_memo_matched_legs_total{chain=%q} %d\nstreamer_portal_memo_failures_total{chain=%q} %d\n", f.Chain, m.Headers, f.Chain, m.Results, f.Chain, m.Blocks, f.Chain, m.Matched, f.Chain, m.Failures)
+		}
 		up := 0
 		fresh := 0
 		if f.discoveryHealth.Status == "fresh" {
@@ -440,11 +452,26 @@ func (r analyticsReport) metrics() []byte {
 	return b.Bytes()
 }
 
-func (a *Analytics) creditLeg(path discoveredPath, chain, signer, memo, sample string, ack bool, value *int64, boards ...*attribution) {
+func (a *Analytics) creditLeg(path discoveredPath, chain, signer, memo, sample, evidence string, ack bool, value *int64, boards ...*attribution) {
 	key, software, generic := classifyMemo(chain, signer, memo)
 	for _, board := range boards {
 		board.creditOperator(a.owners, walletID{chain, signer}, ack, value)
 		board.creditRoute(path, walletID{chain, signer}, key, software, generic, ack, value)
-		board.bySoftware[software].observeMemo(memo, sample, chain)
+		sw := board.bySoftware[software]
+		sw.observeMemo(memo, sample, chain)
+		if software == "Unknown" {
+			switch {
+			case strings.TrimSpace(memo) != "":
+				sw.Unrecognised++
+			case evidence == "empty":
+				sw.Empty++
+			case evidence == "excluded":
+				sw.Excluded++
+			default:
+				sw.Missing++
+			}
+		} else if evidence == "verified" {
+			sw.Recovered++
+		}
 	}
 }

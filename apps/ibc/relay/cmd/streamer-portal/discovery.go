@@ -84,7 +84,10 @@ type discoveryHealth struct {
 // Fixed size per packet, independent of packet contents. Sequences are scoped
 // by both ports, channels and direction. Never merged into relay history.
 type packetTimes struct {
-	Estimated                         bool `json:",omitempty"`
+	RecvMemo, AckMemo                 string `json:",omitempty"`
+	RecvEvidence, AckEvidence         string `json:",omitempty"`
+	RecvPosition, AckPosition         int    `json:",omitempty"`
+	Estimated                         bool   `json:",omitempty"`
 	Send, Recv, Written, Ack, Timeout int64
 	RecvHeight, AckHeight             int64
 	RecvSigner, AckSigner             string
@@ -302,14 +305,14 @@ func (a *Analytics) discovered(report *analyticsReport, begin, now int64, source
 		}
 		score := &discoveredScore{discoveredPath: p, Coverage: "partial", SourceName: name(p.Source), DestinationName: name(p.Destination)}
 		wallets := signerIndex{}
-		credit := func(chain, signer string, ack bool, value *int64) {
+		credit := func(chain, signer, memo, evidence string, ack bool, value *int64) {
 			if signer == "" || signer == "!" || chains[chain] == nil {
 				return
 			}
 			wallets.add(chain, signer, ack, value)
 			signers.add(chain, signer, ack, value)
 			chains[chain].signers.add(chain, signer, ack, value)
-			a.creditLeg(p, chain, signer, "", "", ack, value, &report.attribution, &score.attribution, &chains[chain].attribution)
+			a.creditLeg(p, chain, signer, memo, "", evidence, ack, value, &report.attribution, &score.attribution, &chains[chain].attribution)
 		}
 		record := func(chain string, at int64, add func(*stats)) {
 			add(&score.stats)
@@ -347,7 +350,7 @@ func (a *Analytics) discovered(report *analyticsReport, begin, now int64, source
 				if t.RecvHeight == 0 && chains[p.Destination] != nil {
 					chains[p.Destination].MissingHeight++
 				}
-				credit(p.Destination, t.RecvSigner, false, measured(t.Send, t.Recv))
+				credit(p.Destination, t.RecvSigner, t.RecvMemo, t.RecvEvidence, false, measured(t.Send, t.Recv))
 				record(p.Destination, t.Recv, func(s *stats) { s.Receive.add(measured(t.Send, t.Recv)) })
 				dst = true
 			}
@@ -358,7 +361,7 @@ func (a *Analytics) discovered(report *analyticsReport, begin, now int64, source
 				if t.AckHeight == 0 && chains[p.Source] != nil {
 					chains[p.Source].MissingHeight++
 				}
-				credit(p.Source, t.AckSigner, true, measured(t.Written, t.Ack))
+				credit(p.Source, t.AckSigner, t.AckMemo, t.AckEvidence, true, measured(t.Written, t.Ack))
 				record(p.Source, t.Ack, func(s *stats) {
 					s.Ack.add(measured(t.Written, t.Ack))
 					src = true
