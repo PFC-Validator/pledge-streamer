@@ -56,6 +56,9 @@ type discoveredPath struct {
 	DestinationPort string `json:"destination_port"`
 }
 type discoveredScore struct {
+	attribution
+	Relayers []*signerScore `json:"relayers"`
+
 	discoveredPath
 	stats
 	Coverage        string   `json:"coverage"`
@@ -67,18 +70,23 @@ type discoveredScore struct {
 }
 
 type discoveryHealth struct {
-	Source   string `json:"discovery_source"`
-	Status   string `json:"discovery_status"`
-	Height   int64  `json:"discovery_height"`
-	Seen     int64  `json:"discovery_seen_ms"`
-	Gaps     int64  `json:"discovery_gaps"`
-	Rejected int64  `json:"discovery_rejected"`
-	Evicted  int64  `json:"discovery_evicted"`
+	RepairPending int    `json:"discovery_repair_pending"`
+	Source        string `json:"discovery_source"`
+	Status        string `json:"discovery_status"`
+	Height        int64  `json:"discovery_height"`
+	Seen          int64  `json:"discovery_seen_ms"`
+	Gaps          int64  `json:"discovery_gaps"`
+	Rejected      int64  `json:"discovery_rejected"`
+	Evicted       int64  `json:"discovery_evicted"`
 }
 
 // Fixed size per packet, independent of packet contents. Sequences are scoped
 // by both ports, channels and direction. Never merged into relay history.
-type packetTimes struct{ Send, Recv, Written, Ack, Timeout int64 }
+type packetTimes struct {
+	Send, Recv, Written, Ack, Timeout int64
+	RecvHeight, AckHeight             int64
+	RecvSigner, AckSigner             string
+}
 
 func (t packetTimes) latest() int64 { return max(t.Send, t.Recv, t.Written, t.Ack, t.Timeout) }
 
@@ -90,6 +98,8 @@ type discoveryState struct {
 	dropped      int64
 	dirty        bool
 	storageError bool
+	clocks       map[string][]ibc.Clock
+	repairs      map[string]map[int64]int64
 }
 
 const discoveryPathLimit = 4096
@@ -98,6 +108,8 @@ var portID = regexp.MustCompile(`^[a-zA-Z0-9._+#[\]<>-]{2,128}$`)
 
 func (a *Analytics) setCounterparties(list []counterparty) error {
 	d := &a.discovery
+	d.clocks = map[string][]ibc.Clock{}
+	d.repairs = map[string]map[int64]int64{}
 	d.packets = make(map[discoveredPath]map[uint64]packetTimes)
 	d.peers = map[endpointPair]string{}
 	d.names = map[string]string{"unknown": "Unidentified"}
@@ -188,50 +200,17 @@ func (a *Analytics) ingestDiscovery(s ibc.Discovery, h *feedHealth, now int64) s
 		}
 	}
 	if s.DroppedThrough > health.Height {
-		d.dropped = now
-		d.dirty = true
+		a.queueGap(h.Chain, health.Height, s.DroppedThrough, now)
 	}
 	for _, e := range s.Events {
-		if e.Height <= health.Height || e.Seen <= now-retentionMS {
-			continue
+		if e.Seen > now-retentionMS {
+			a.storeEvent(h.Chain, e)
 		}
-		path, ok := a.discoveryPath(h.Chain, e)
-		if !ok {
-			continue
-		}
-		seq, _ := strconv.ParseUint(e.Sequence, 10, 64)
-		rows := d.packets[path]
-		if rows == nil {
-			if len(d.packets) >= discoveryPathLimit {
-				d.dropped = now
-				d.dirty = true
-				continue
-			}
-			rows = make(map[uint64]packetTimes)
-			d.packets[path] = rows
-		}
-		t, found := rows[seq]
-		if !found {
-			d.count++
-		}
-		var at *int64
-		switch e.Kind {
-		case ibc.Send:
-			at = &t.Send
-		case ibc.Receive:
-			at = &t.Recv
-		case ibc.WriteAck:
-			at = &t.Written
-		case ibc.Acknowledge:
-			at = &t.Ack
-		case ibc.Timeout:
-			at = &t.Timeout
-		}
-		if *at == 0 {
-			*at = e.Seen
-			rows[seq] = t
-			d.dirty = true
-		}
+	}
+	// Persist even empty advances. A restart must not turn ordinary ring
+	// eviction into a gap when no events occurred since the last write.
+	if health.Height != s.Height {
+		d.dirty = true
 	}
 	if d.count > packetLimit {
 		d.cleanup(now)
@@ -272,6 +251,14 @@ func (a *Analytics) pollDiscovery(ctx context.Context, f Feed) {
 
 func (d *discoveryState) cleanup(now int64) {
 	cutoff := now - retentionMS
+	for _, m := range d.repairs {
+		for height, at := range m {
+			if at <= cutoff {
+				delete(m, height)
+				d.dirty = true
+			}
+		}
+	}
 	if d.count > packetLimit {
 		times := make([]int64, 0, d.count)
 		for _, rows := range d.packets {
@@ -297,9 +284,9 @@ func (d *discoveryState) cleanup(now int64) {
 	}
 }
 
-func (a *Analytics) discovered(report *analyticsReport, begin, now int64, source, destination string, chains map[string]*chainScore, width int64) {
+func (a *Analytics) discovered(report *analyticsReport, begin, now int64, source, destination string, chains map[string]*chainScore, width int64, signers signerIndex) {
 	d := &a.discovery
-	report.DiscoveryTruncated = d.dropped > 0 && d.dropped >= begin
+	report.DiscoveryTruncated = report.DiscoveryTruncated || d.dropped > 0 && d.dropped >= begin
 	report.Discovered = []*discoveredScore{}
 	name := func(id string) string {
 		if n := d.names[id]; n != "" {
@@ -312,8 +299,16 @@ func (a *Analytics) discovered(report *analyticsReport, begin, now int64, source
 			continue
 		}
 		score := &discoveredScore{discoveredPath: p, Coverage: "partial", SourceName: name(p.Source), DestinationName: name(p.Destination)}
-		// Discovery excludes configured transfer channels. Credit each operation
-		// only to its observing reader. Keep relay history and rankings separate.
+		wallets := signerIndex{}
+		credit := func(chain, signer string, ack bool, value *int64) {
+			if signer == "" || signer == "!" || chains[chain] == nil {
+				return
+			}
+			wallets.add(chain, signer, ack, value)
+			signers.add(chain, signer, ack, value)
+			chains[chain].signers.add(chain, signer, ack, value)
+			a.creditLeg(p, chain, signer, "", "", ack, value, &report.attribution, &score.attribution, &chains[chain].attribution)
+		}
 		record := func(chain string, at int64, add func(*stats)) {
 			add(&score.stats)
 			if c := chains[chain]; c != nil {
@@ -338,6 +333,10 @@ func (a *Analytics) discovered(report *analyticsReport, begin, now int64, source
 				src = true
 			}
 			if t.Recv > begin {
+				if t.RecvHeight == 0 && chains[p.Destination] != nil {
+					chains[p.Destination].MissingHeight++
+				}
+				credit(p.Destination, t.RecvSigner, false, elapsed(t.Send, t.Recv))
 				record(p.Destination, t.Recv, func(s *stats) { s.Receive.add(elapsed(t.Send, t.Recv)) })
 				dst = true
 			}
@@ -345,6 +344,10 @@ func (a *Analytics) discovered(report *analyticsReport, begin, now int64, source
 				dst = true
 			}
 			if t.Ack > begin {
+				if t.AckHeight == 0 && chains[p.Source] != nil {
+					chains[p.Source].MissingHeight++
+				}
+				credit(p.Source, t.AckSigner, true, elapsed(t.Written, t.Ack))
 				record(p.Source, t.Ack, func(s *stats) {
 					s.Ack.add(elapsed(t.Written, t.Ack))
 					src = true
@@ -367,6 +370,8 @@ func (a *Analytics) discovered(report *analyticsReport, begin, now int64, source
 			score.Coverage = "full"
 		}
 		score.finish()
+		score.Relayers = wallets.list()
+		score.attribution.finalize()
 		report.Discovered = append(report.Discovered, score)
 	}
 	sort.Slice(report.Discovered, func(i, j int) bool {

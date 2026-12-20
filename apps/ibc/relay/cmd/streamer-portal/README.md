@@ -28,7 +28,7 @@ The clocks belong to readers. Synchronize them. A result includes consensus and 
 
 The software panel shows the share of attributed receive and acknowledgement legs in the current window. Select software to inspect where it ran. The classifier recognizes Hermes, Go relayer, Streamer and selected other labels. Ambiguous, missing or unrecognized software stays unknown. A memo is a self-reported label, not proof of ownership or a software attestation.
 
-The active estimate counts each chain and signing address once and groups wallets that each use the same single distinctive memo. Wallets with conflicting distinctive labels, only a generic client string or no memo remain separate. The leaderboard can instead display exact trimmed memo groups or individual wallets. A wallet can appear in multiple memo rows. Race winners with a signer, transaction index and estimated commit time can extend the activity history beyond the reader window. These estimates never contribute to latency samples.
+The active estimate uses exact chain and address matches in the operator directory first. It groups unlisted wallets that each use the same single distinctive memo. Wallets with conflicting distinctive labels, only a generic client string or no memo remain separate. The leaderboard can instead display exact trimmed memo groups or individual wallets. A wallet can appear in multiple memo rows. Race winners with a signer, transaction index and estimated commit time can extend the activity history beyond the reader window. These estimates never contribute to latency samples.
 
 The bridge selects transactions by the retained winning height and index, checks the block against the local committed header and matches the packet, leg and signer. It reads transaction memos from relay batches only. Transfer memos and packet contents are excluded. For a reader without block access set an explicit HTTPS `bridge.execution_rpc`. Select a software label to see up to eight examples with signing chain and leg count. If a bridge explicitly enables `historical_memo_samples` and its local header is unavailable, it can show a separate public RPC sample from `execution_rpc` after matching the transaction index, signer, packet and channels. These samples never classify software, group wallets or replace verified memos. A missing sample does not imply an empty on-chain memo. The portal stores the matched label with the packet.
 
@@ -89,12 +89,36 @@ wallet and race logic. Discovered paths cannot enable signing or transfers.
    Check discovery height, status, gaps, rejected blocks and evictions in
    Reader status and /api/stats. The reader retains up to 1,024 passive events.
    The portal checkpoints a separate .discovery file beside its history every
-   minute. Retention is at most seven days, 100,000 packets and 4,096 paths.
+   30 seconds. Retention is at most seven days, 100,000 packets and 4,096 paths.
    No history before observation is implied. Use distinct files per environment.
 
 The chain dashboard counts each locally observed operation, including passive
 discovery. Only matched timestamps contribute to latency. The overview latency
-chart, signer rankings and packet explorer retain their configured route scope.
+chart and packet explorer retain their configured route scope. The leaderboard,
+chain and route pages credit signers across all observed routes, including
+one-sided observations. Receive signers belong to the destination and ACK
+signers to the source. A packet can contribute both legs.
+
+The portal reads committed block results through each existing mTLS bridge.
+It only requests heights with unresolved relays or retained clocks for a
+cursor overrun. A worker per reader processes up to twelve heights per pass,
+spacing requests by at least 250 ms and pausing two seconds between passes.
+Missing results back off. The worker checks success, height, transaction,
+message index, IBC action, both ports and channels, and packet sequence.
+The sender comes from SDK events. This is reader-reported evidence, not an
+independent signature check. A fee payer or transfer sender is insufficient.
+Ambiguous outcomes remain uncredited. Only the winning race feed supplies
+verified memo labels. A wallet without such a label has unknown software.
+
+The discovery checkpoint preserves heights, signers and outstanding replay
+work. A legacy timestamp can locate a candidate height only on a unique
+exact clock match. Old observations outside the retained clock or result
+window may stay unattributed. Reader status exposes those missing heights.
+The Prometheus gauge streamer_portal_identified_legs counts attributed legs
+by signing chain and direction. Compare with streamer_portal_window_packets
+at chain scope for the same window.
+
+
 Each identified counterparty appears once per map. Select a grouped direction
 to filter its route table by peer. Unidentified endpoints stay separate by
 their oriented port and channel pairs. Remote chain pages show only what their

@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"errors"
 	"log"
+	"maps"
 	"os"
 	"path/filepath"
 	"time"
@@ -14,6 +15,7 @@ import (
 // A separate file keeps the relay checkpoint small and lets us batch passive
 // writes. Only the latest 7 days (up to packetLimit unique packets) survive.
 type discoveryFile struct {
+	Repairs  map[string]map[int64]int64
 	Networks map[string]string
 	Heights  map[string]int64
 	Dropped  int64
@@ -53,6 +55,12 @@ func (a *Analytics) loadDiscovery() error {
 	}
 	d := &a.discovery
 	d.dropped = state.Dropped
+	for chain, m := range state.Repairs {
+		if !a.known[chain] || state.Networks[chain] == "" || len(m) > ibc.MaxBlocks {
+			return errors.New("invalid repair queue")
+		}
+		d.repairs[chain] = m
+	}
 	for _, route := range state.Routes {
 		p := route.Path
 		if len(route.Rows)+d.count > packetLimit || !channelNumber.MatchString(p.SourceChannel) || !channelNumber.MatchString(p.DestinationChannel) || !portID.MatchString(p.SourcePort) || !portID.MatchString(p.DestinationPort) {
@@ -94,13 +102,22 @@ func (a *Analytics) loadDiscovery() error {
 					d.count++
 				}
 				if source {
+					prior.AckHeight, prior.AckSigner = t.AckHeight, t.AckSigner
 					prior.Send, prior.Ack, prior.Timeout = t.Send, t.Ack, t.Timeout
 				} else {
+					prior.RecvHeight, prior.RecvSigner = t.RecvHeight, t.RecvSigner
 					prior.Recv, prior.Written = t.Recv, t.Written
 				}
 				rows[seq] = prior
 			}
 		}
+	}
+	// Older portals kept paired non-relay events in history but never displayed them.
+	for k, v := range a.history {
+		if v.Conflict || a.routes[k.packetPath] || len(a.routes) == 0 {
+			continue
+		}
+		a.importPaired(v.Packet)
 	}
 	d.cleanup(time.Now().UnixMilli())
 	return nil
@@ -118,6 +135,10 @@ func (a *Analytics) checkpointDiscovery() {
 	for _, f := range a.feeds {
 		s.Networks[f.Chain] = f.Slug
 		s.Heights[f.Chain] = a.health[f.Chain].discoveryHealth.Height
+	}
+	s.Repairs = map[string]map[int64]int64{}
+	for chain, m := range d.repairs {
+		s.Repairs[chain] = maps.Clone(m)
 	}
 	for p, rows := range d.packets {
 		snapshot := make(map[uint64]packetTimes, len(rows))

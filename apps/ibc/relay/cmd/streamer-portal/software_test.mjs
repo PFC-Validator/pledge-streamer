@@ -107,3 +107,13 @@ test('operator rows show a directory claim and escape the display name', () => {
   assert.match(rankLabel(r,0,name), /&lt;owner&gt;/)
   assert.match(identityDetails(r,[],name), /relayers\/0123456789ABCDEF.json/)
 })
+
+test('operator and signer coverage stay separate across passive routes', () => {
+  const panel = softwarePanel({ total: {receive: leg(0), ack: leg(0)},
+    discovered: [{receive: leg(3), ack: leg(2)}],
+    operators: [{...group,id:'listed'}, extra], software:[group,extra], relayers:[w,second] }, name)
+  assert.match(panel,/3 matched an operator/)
+  assert.match(panel,/1 leg with unlisted wallets/)
+  assert.match(panel,/1 leg without a signer/)
+  assert.doesNotMatch(panel,/on configured routes/)
+})

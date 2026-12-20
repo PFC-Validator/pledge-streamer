@@ -20,7 +20,8 @@ export function softwarePanel(scope, name, link = false) {
   const rows = scope.software || []
   const total = rows.reduce((n, r) => n + count(r), 0)
   const all = count(scope.total || scope) + (scope.discovered || []).reduce((n, row) => n + count(row), 0)
-  const groups = scope.active_relayers
+  const mapped = (scope.operators || []).filter((r) => r.id).reduce((n, r) => n + count(r), 0)
+  const groups = scope.active_relayers || 0
   const summary =
     '<div class="activity"><span><b>' +
     fmt(groups) +
@@ -36,7 +37,7 @@ export function softwarePanel(scope, name, link = false) {
     summary +
     '</div>' +
     (total
-      ? '<p class="scope-note">Share of <b>' + fmt(total) + '</b> receive and ACK legs with identified signers on configured routes.</p><div class="shares" aria-hidden="true">' +
+      ? '<p class="scope-note">Share of <b>' + fmt(total) + '</b> receive and ACK legs with identified signers. ' + fmt(mapped) + ' matched an operator. ' + plural(total - mapped, 'leg') + ' with unlisted wallets · ' + plural(Math.max(0, all - total), 'leg') + ' without a signer.</p><div class="shares" aria-hidden="true">' +
         rows
           .map((r) => '<span style="background:' + color(r) + ';flex:' + count(r) + '"></span>')
           .join('') +
