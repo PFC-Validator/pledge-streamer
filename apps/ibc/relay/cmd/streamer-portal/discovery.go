@@ -56,6 +56,7 @@ type discoveredPath struct {
 	DestinationPort string `json:"destination_port"`
 }
 type discoveredScore struct {
+	Estimated int `json:"estimated_packets,omitempty"`
 	attribution
 	Relayers []*signerScore `json:"relayers"`
 
@@ -83,6 +84,7 @@ type discoveryHealth struct {
 // Fixed size per packet, independent of packet contents. Sequences are scoped
 // by both ports, channels and direction. Never merged into relay history.
 type packetTimes struct {
+	Estimated                         bool `json:",omitempty"`
 	Send, Recv, Written, Ack, Timeout int64
 	RecvHeight, AckHeight             int64
 	RecvSigner, AckSigner             string
@@ -253,7 +255,7 @@ func (d *discoveryState) cleanup(now int64) {
 	cutoff := now - retentionMS
 	for _, m := range d.repairs {
 		for height, at := range m {
-			if at <= cutoff {
+			if at != missingClock && at <= cutoff {
 				delete(m, height)
 				d.dirty = true
 			}
@@ -324,6 +326,15 @@ func (a *Analytics) discovered(report *analyticsReport, begin, now int64, source
 			}
 			score.LastSeen = max(score.LastSeen, last)
 			score.PacketCount++
+			measured := func(start, end int64) *int64 {
+				if t.Estimated {
+					return nil
+				}
+				return elapsed(start, end)
+			}
+			if t.Estimated {
+				score.Estimated++
+			}
 			if t.Send > begin {
 				record(p.Source, t.Send, func(s *stats) { s.Sent++ })
 				src = true
@@ -336,8 +347,8 @@ func (a *Analytics) discovered(report *analyticsReport, begin, now int64, source
 				if t.RecvHeight == 0 && chains[p.Destination] != nil {
 					chains[p.Destination].MissingHeight++
 				}
-				credit(p.Destination, t.RecvSigner, false, elapsed(t.Send, t.Recv))
-				record(p.Destination, t.Recv, func(s *stats) { s.Receive.add(elapsed(t.Send, t.Recv)) })
+				credit(p.Destination, t.RecvSigner, false, measured(t.Send, t.Recv))
+				record(p.Destination, t.Recv, func(s *stats) { s.Receive.add(measured(t.Send, t.Recv)) })
 				dst = true
 			}
 			if t.Written > begin {
@@ -347,12 +358,12 @@ func (a *Analytics) discovered(report *analyticsReport, begin, now int64, source
 				if t.AckHeight == 0 && chains[p.Source] != nil {
 					chains[p.Source].MissingHeight++
 				}
-				credit(p.Source, t.AckSigner, true, elapsed(t.Written, t.Ack))
+				credit(p.Source, t.AckSigner, true, measured(t.Written, t.Ack))
 				record(p.Source, t.Ack, func(s *stats) {
-					s.Ack.add(elapsed(t.Written, t.Ack))
+					s.Ack.add(measured(t.Written, t.Ack))
 					src = true
 					if t.Send > 0 {
-						s.Roundtrip.add(elapsed(t.Send, t.Ack))
+						s.Roundtrip.add(measured(t.Send, t.Ack))
 					}
 				})
 			}

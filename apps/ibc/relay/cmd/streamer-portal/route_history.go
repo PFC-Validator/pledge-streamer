@@ -1,6 +1,9 @@
 package main
 
 import (
+	"context"
+	"encoding/json"
+	"fmt"
 	"github.com/PFC-Validator/pledge-streamer/apps/ibc"
 	"strconv"
 	"time"
@@ -142,6 +145,9 @@ func (a *Analytics) queueGap(chain string, after, through, now int64) {
 }
 
 func (a *Analytics) repair(chain string, height, seen int64, raw []byte) bool {
+	return a.replay(chain, height, seen, raw, false)
+}
+func (a *Analytics) replay(chain string, height, seen int64, raw []byte, estimated bool) bool {
 	o, err := ibc.NewUnpaired(chain)
 	if err != nil {
 		return false
@@ -154,9 +160,72 @@ func (a *Analytics) repair(chain string, height, seen int64, raw []byte) bool {
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	for _, e := range batch.Events {
+		path, ok := a.discoveryPath(chain, e)
+		if !ok {
+			continue
+		}
+		seq, _ := strconv.ParseUint(e.Sequence, 10, 64)
+		before := a.discovery.packets[path][seq]
 		a.storeEvent(chain, e)
+		if rows := a.discovery.packets[path]; estimated && rows != nil {
+			if t, exists := rows[seq]; exists && t != before {
+				t.Estimated = true
+				rows[seq] = t
+			}
+		}
 	}
 	delete(a.discovery.repairs[chain], height)
 	a.discovery.dirty = true
 	return true
+}
+
+// A missing local clock is explicitly distinct from a reader observation.
+// Store the sentinel only in the repair queue, never in packet times.
+const missingClock int64 = -1
+
+func (a *Analytics) bridgeGap(chain string, after, through, now int64) {
+	if after <= 0 || through <= after {
+		return
+	}
+	d := &a.discovery
+	if d.repairs[chain] == nil {
+		d.repairs[chain] = map[int64]int64{}
+	}
+	if through-after > ibc.MaxBlocks {
+		d.dropped = now
+		after = through - ibc.MaxBlocks
+	}
+	for h := through; h > after; h-- {
+		if len(d.repairs[chain]) >= ibc.MaxBlocks {
+			d.dropped = now
+			break
+		}
+		d.repairs[chain][h] = missingClock
+	}
+	for _, c := range d.clocks[chain] {
+		if c.Height > after && c.Height <= through {
+			d.repairs[chain][c.Height] = c.Seen
+		}
+	}
+	d.dirty = true
+}
+func commitEstimate(ctx context.Context, m *localDiscovery, chain string, height int64) int64 {
+	var c struct {
+		Signed struct {
+			Header struct {
+				Height json.Number
+				Chain  string `json:"chain_id"`
+				Time   time.Time
+			} `json:"header"`
+		} `json:"signed_header"`
+	}
+	b := m.result(ctx, fmt.Sprintf(`{"jsonrpc":"2.0","id":1,"method":"commit","params":{"height":"%d"}}`, height+1))
+	if json.Unmarshal(b, &c) != nil {
+		return 0
+	}
+	h := c.Signed.Header
+	if h.Chain != chain || h.Height.String() != strconv.FormatInt(height+1, 10) || h.Time.IsZero() || h.Time.After(time.Now().Add(2*time.Second)) {
+		return 0
+	}
+	return h.Time.UnixMilli()
 }

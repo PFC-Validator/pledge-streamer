@@ -69,6 +69,7 @@ export function observedPanel(p, name, step, status) {
     <div class="endpoint-pair">${endpoint('source')}${endpoint('destination')}</div>
     ${step('Packets seen', fmt(p.packet_count))}${step('Last observation', p.last_seen_ms ? clock(p.last_seen_ms, true) : '—')}
     <p>Events observed on ${p.observed_on.map(name).join(' and ')}. ${partial(p) ? 'A dash marks events outside reader coverage. Timing requires both matching observations.' : 'Both ends have readers. Counts include only observed events.'}</p>
+    ${p.estimated_packets ? '<p>' + fmt(p.estimated_packets) + ' packets include a reconstructed commit time and are excluded from latency.</p>' : ''}
     <p>Wallets are credited on the side that executed each receive or acknowledgement. Packet recovery requires a configured route.</p><small>${attribution}</small>
     </section><section class="panel box"><h2>Packet observations</h2>${step('Sent', fmt(countAt(p, 'sent')))}${legs.map(leg).join('')}${step('Timeouts', fmt(countAt(p, 'timeouts')))}</section></div>`
 }
