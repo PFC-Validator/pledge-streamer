@@ -287,7 +287,15 @@ function status() {
     )
   if (d.truncated || d.feeds.some((f) => f.gaps || f.rejected))
     issues.push('History has gaps or excluded observations.')
-  if (d.discovery_truncated || d.feeds.some((f) => f.discovery_gaps || f.discovery_rejected))
+  const recovering = d.feeds.filter(f => f.discovery_repair_pending)
+  const gaps = d.feeds.filter(f => f.discovery_last_gap_ms || f.discovery_gaps || f.discovery_rejected)
+  if (recovering.length)
+    issues.push('Replaying blocks for ' + recovering.map(f => name(f.chain)).join(', ') + '.')
+  if (gaps.length)
+    issues.push('Route discovery has gaps for ' + gaps.map(f => name(f.chain)).join(', ') + '.')
+  if (d.discovery_unattributed_gap_ms)
+    issues.push('An earlier discovery gap was recorded at ' + clock(d.discovery_unattributed_gap_ms, true) + '. The affected chains are unknown.')
+  else if (d.discovery_truncated && !gaps.length && !recovering.length)
     issues.push('Route discovery has gaps.')
   const missing = d.feeds.filter(
     (f) => f.discovery_status && !['fresh', 'empty'].includes(f.discovery_status),

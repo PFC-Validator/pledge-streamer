@@ -120,9 +120,19 @@ func (a *Analytics) restoreHeights(s ibc.Snapshot) {
 	}
 }
 
+func (d *discoveryState) gap(chain string, at int64) {
+	d.gaps[chain] = max(d.gaps[chain], at)
+	d.dirty = true
+}
+
 // Eviction alone is normal. Repair only a cursor overrun, from the
-// authenticated reader's retained clocks. Never synthesize a timestamp.
+// authenticated reader. With a known cursor use the same bounded replay
+// as bridge resets. On first attachment never scan back to genesis.
 func (a *Analytics) queueGap(chain string, after, through, now int64) {
+	if after > 0 {
+		a.bridgeGap(chain, after, through, now)
+		return
+	}
 	d := &a.discovery
 	d.dirty = true
 	if d.repairs[chain] == nil {
@@ -140,7 +150,7 @@ func (a *Analytics) queueGap(chain string, after, through, now int64) {
 		found++
 	}
 	if found != through-after {
-		d.dropped = max(d.dropped, now)
+		d.gap(chain, now)
 	}
 }
 
@@ -192,12 +202,15 @@ func (a *Analytics) bridgeGap(chain string, after, through, now int64) {
 		d.repairs[chain] = map[int64]int64{}
 	}
 	if through-after > ibc.MaxBlocks {
-		d.dropped = now
+		d.gap(chain, now)
 		after = through - ibc.MaxBlocks
 	}
 	for h := through; h > after; h-- {
+		if _, exists := d.repairs[chain][h]; exists {
+			continue
+		}
 		if len(d.repairs[chain]) >= ibc.MaxBlocks {
-			d.dropped = now
+			d.gap(chain, now)
 			break
 		}
 		d.repairs[chain][h] = missingClock

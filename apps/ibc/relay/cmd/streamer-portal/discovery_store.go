@@ -15,6 +15,8 @@ import (
 // A separate file keeps the relay checkpoint small and lets us batch passive
 // writes. Only the latest 7 days (up to packetLimit unique packets) survive.
 type discoveryFile struct {
+	Gaps     map[string]int64
+	Unscoped *int64
 	Repairs  map[string]map[int64]int64
 	Networks map[string]string
 	Heights  map[string]int64
@@ -55,6 +57,24 @@ func (a *Analytics) loadDiscovery() error {
 	}
 	d := &a.discovery
 	d.dropped = state.Dropped
+	if state.Unscoped != nil {
+		d.dropped = *state.Unscoped
+		for chain, at := range state.Gaps {
+			if a.known[chain] {
+				d.gaps[chain] = at
+			} else {
+				d.dropped = max(d.dropped, at)
+			}
+		}
+		// An older binary may have advanced only the aggregate after rollback.
+		latest := d.dropped
+		for _, at := range d.gaps {
+			latest = max(latest, at)
+		}
+		if state.Dropped > latest {
+			d.dropped = state.Dropped
+		}
+	}
 	for chain, m := range state.Repairs {
 		if !a.known[chain] || state.Networks[chain] == "" || len(m) > ibc.MaxBlocks {
 			return errors.New("invalid repair queue")
@@ -138,6 +158,12 @@ func (a *Analytics) checkpointDiscovery() {
 	for _, f := range a.feeds {
 		s.Networks[f.Chain] = f.Slug
 		s.Heights[f.Chain] = a.health[f.Chain].discoveryHealth.Height
+	}
+	unscoped := d.dropped
+	s.Unscoped = &unscoped
+	s.Gaps = maps.Clone(d.gaps)
+	for _, at := range s.Gaps {
+		s.Dropped = max(s.Dropped, at)
 	}
 	s.Repairs = map[string]map[int64]int64{}
 	for chain, m := range d.repairs {

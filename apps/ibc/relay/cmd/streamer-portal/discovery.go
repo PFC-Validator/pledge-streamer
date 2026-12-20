@@ -71,6 +71,7 @@ type discoveredScore struct {
 }
 
 type discoveryHealth struct {
+	LastGap       int64  `json:"discovery_last_gap_ms,omitempty"`
 	RepairPending int    `json:"discovery_repair_pending"`
 	Source        string `json:"discovery_source"`
 	Status        string `json:"discovery_status"`
@@ -100,7 +101,8 @@ type discoveryState struct {
 	names        map[string]string
 	packets      map[discoveredPath]map[uint64]packetTimes
 	count        int
-	dropped      int64
+	dropped      int64 // global capacity loss or a pre-attribution checkpoint
+	gaps         map[string]int64
 	dirty        bool
 	storageError bool
 	clocks       map[string][]ibc.Clock
@@ -113,6 +115,7 @@ var portID = regexp.MustCompile(`^[a-zA-Z0-9._+#[\]<>-]{2,128}$`)
 
 func (a *Analytics) setCounterparties(list []counterparty) error {
 	d := &a.discovery
+	d.gaps = map[string]int64{}
 	d.clocks = map[string][]ibc.Clock{}
 	d.repairs = map[string]map[int64]int64{}
 	d.packets = make(map[discoveredPath]map[uint64]packetTimes)
@@ -204,8 +207,28 @@ func (a *Analytics) ingestDiscovery(s ibc.Discovery, h *feedHealth, now int64) s
 			return "invalid"
 		}
 	}
+	// The external reader cannot replay results beyond its verified roots.
+	// Retire unreachable work as a dated gap, rather than leaving it pending forever.
+	if h.Mode == "verified external" {
+		for height, at := range d.repairs[h.Chain] {
+			if s.Height-height >= ibc.MaxBlocks {
+				if at == missingClock {
+					at = now
+				}
+				d.gap(h.Chain, at)
+				delete(d.repairs[h.Chain], height)
+			}
+		}
+	}
 	if s.DroppedThrough > health.Height {
-		a.queueGap(h.Chain, health.Height, s.DroppedThrough, now)
+		after := health.Height
+		if h.Mode == "verified external" && after > 0 && after < s.Height-ibc.MaxBlocks {
+			d.gap(h.Chain, now)
+			after = s.Height - ibc.MaxBlocks
+		}
+		if s.DroppedThrough > after {
+			a.queueGap(h.Chain, after, s.DroppedThrough, now)
+		}
 	}
 	for _, e := range s.Events {
 		if e.Seen > now-retentionMS {

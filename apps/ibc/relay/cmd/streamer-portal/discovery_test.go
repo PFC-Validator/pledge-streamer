@@ -197,3 +197,45 @@ func TestDiscoveryBridgeResults(t *testing.T) {
 	_, e = NewAnalytics([]Feed{f}, "")
 	require.Error(t, e)
 }
+
+func TestDiscoveryGapScopeAndReplay(t *testing.T) {
+	now := time.Now().UnixMilli()
+	file := filepath.Join(t.TempDir(), "state")
+	start := func() *Analytics {
+		a, e := NewAnalytics([]Feed{{Chain: "src", Slug: "one", Mode: "verified external"}, {Chain: "dst", Slug: "two"}}, file)
+		require.NoError(t, e)
+		require.NoError(t, a.setCounterparties(nil))
+		require.NoError(t, a.loadDiscovery())
+		return a
+	}
+	a := start()
+	h := a.health["src"]
+	h.discoveryHealth.Height = 99
+	a.ingestDiscovery(ibc.Discovery{Chain: "src", Height: 101, Seen: now, DroppedThrough: 100}, &h, now)
+	require.Equal(t, missingClock, a.discovery.repairs["src"][100])
+	require.Empty(t, a.discovery.gaps)
+	a.ingestDiscovery(ibc.Discovery{Chain: "src", Height: 100 + ibc.MaxBlocks, Seen: now, DroppedThrough: 100}, &h, now)
+	require.Empty(t, a.discovery.repairs["src"])
+	a.health["src"] = h
+	a.checkpointDiscovery()
+	a = start()
+	r := a.report(now, 3600000, "", "")
+	require.True(t, r.DiscoveryTruncated)
+	require.Zero(t, r.UnscopedGap)
+	require.Equal(t, now, r.Feeds[0].LastGap)
+	require.Zero(t, r.Feeds[1].LastGap)
+	require.False(t, a.report(now+3600001, 3600000, "", "").DiscoveryTruncated)
+}
+func TestLegacyDiscoveryGapIsUnattributed(t *testing.T) {
+	now := time.Now().UnixMilli()
+	file := filepath.Join(t.TempDir(), "state")
+	require.NoError(t, (discoveryFile{Dropped: now}).write(file+".discovery"))
+	a, e := NewAnalytics([]Feed{{Chain: "src", Slug: "one"}}, file)
+	require.NoError(t, e)
+	require.NoError(t, a.setCounterparties(nil))
+	require.NoError(t, a.loadDiscovery())
+	r := a.report(now, 3600000, "", "")
+	require.True(t, r.DiscoveryTruncated)
+	require.Equal(t, now, r.UnscopedGap)
+	require.Zero(t, r.Feeds[0].LastGap)
+}

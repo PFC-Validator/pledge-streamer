@@ -197,6 +197,7 @@ type chainScore struct {
 	rollup
 }
 type analyticsReport struct {
+	UnscopedGap        int64              `json:"discovery_unattributed_gap_ms,omitempty"`
 	Discovered         []*discoveredScore `json:"discovered"`
 	DiscoveryTruncated bool               `json:"discovery_truncated"`
 	attribution
@@ -226,8 +227,15 @@ func (a *Analytics) report(now, window int64, source, destination string) analyt
 	a.mu.RLock()
 	report.Truncated = a.dropped >= begin && a.dropped > 0
 	report.StorageError = a.storageError || a.discovery.storageError
+	if t := a.discovery.dropped; t > 0 && t >= begin {
+		report.UnscopedGap = t
+	}
 	for _, f := range a.feeds {
 		h := a.health[f.Chain]
+		if t := a.discovery.gaps[f.Chain]; t > 0 && t >= begin {
+			h.LastGap = t
+			report.DiscoveryTruncated = true
+		}
 		if !a.demo && h.Status == "fresh" && now-h.Seen > 30000 {
 			h.Status = "stale"
 		}
