@@ -117,3 +117,31 @@ test('operator and signer coverage stay separate across passive routes', () => {
   assert.match(panel,/1 leg without a signer/)
   assert.doesNotMatch(panel,/on configured routes/)
 })
+
+test('only operator buttons reference hidden, escaped source descriptions', () => {
+  const row = { ...group, name: 'PFC', id: 'pfc', source: 'SmartStake + <local>' }
+  const html = rankLabel(row, 3, name)
+  assert.match(html, /aria-describedby="operator-source-3"/)
+  assert.match(html, /<bdi>PFC<\/bdi><small>2 wallets<\/small><\/button>/)
+  assert.match(html, /id="operator-source-3" role="tooltip"[^>]* hidden>Source · SmartStake \+ &lt;local&gt;/)
+  assert.doesNotMatch(html.split('</button>')[0], /SmartStake/)
+  assert.match(rankLabel({ ...row, id: '', source: 'Unlisted wallet' }, 1, name), /hidden>Source · Unlisted wallet/)
+  assert.match(rankLabel(group, 1, name), /Hermes · 2 wallets/)
+  assert.doesNotMatch(rankLabel(w, 1, name), /aria-describedby/)
+})
+
+test('unknown software examples match chain and signer and exclude shared memo counts', () => {
+  const scope = {
+    groups: [extra, { ...extra, wallets: [second] }, { ...extra, memo: 'unrecognized', receive: leg(20) }],
+    operators: [
+      { id: 'known', name: '<listed>', wallets: [w] },
+      { id: 'other', name: 'Wrong chain', wallets: [{ ...second, chain: w.chain }] },
+    ],
+  }
+  const html = softwareDetails(extra, name, () => '#', scope)
+  assert.match(html, /1 of 2 legs match a named operator/)
+  assert.match(html, /&lt;listed&gt;/)
+  assert.match(html, /Unlisted wallet/)
+  assert.doesNotMatch(html, /Wrong chain|<listed>/)
+  assert.doesNotMatch(softwareDetails(group, name, () => '#', scope), /Wallets without/)
+})

@@ -1138,6 +1138,20 @@ footer span:first-child {
   height: 21px;
   display: block;
 }
+.operator-source {
+  position: fixed;
+  z-index: 10;
+  pointer-events: none;
+  max-width: calc(100vw - 16px);
+  white-space: normal;
+  padding: 7px 11px;
+  background: var(--base);
+  color: var(--white);
+  border: 1px solid #38485b;
+  border-radius: 7px;
+  box-shadow: 0 7px 24px #0005;
+  font-size: 13px;
+}
 .rank-label {
   text-align: left;
 }
