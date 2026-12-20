@@ -98,16 +98,12 @@ export function softwarePanel(scope, name, link = false) {
 export function rankLabel(r, i, name) {
   const meta = r.signer
     ? name(r.chain)
-    : esc(r.source || r.software || 'Unknown') + ' · ' + plural(wallets(r).length, 'wallet')
-  return (
-    '<button class="flat rank-label" data-action="identity" data-val="' +
-    i +
-    '"><bdi>' +
-    esc(identity(r)) +
-    '</bdi><small>' +
-    meta +
-    '</small></button>'
-  )
+    : (r.source ? '' : esc(r.software || 'Unknown') + ' · ') + plural(wallets(r).length, 'wallet')
+  const description = r.source ? ` aria-describedby="operator-source-${i}"` : ''
+  const tooltip = r.source
+    ? `<span id="operator-source-${i}" role="tooltip" class="operator-source" hidden>Source · ${esc(r.source)}</span>`
+    : ''
+  return `<button class="flat rank-label" data-action="identity" data-val="${i}"${description}><bdi>${esc(identity(r))}</bdi><small>${meta}</small></button>${tooltip}`
 }
 function timing(r) {
   return ['receive', 'ack']
@@ -177,7 +173,7 @@ export function identityDetails(r, groups, name) {
     '</p>'
   )
 }
-export function softwareDetails(r, name, href) {
+export function softwareDetails(r, name, href, scope = {}) {
   const paths = r.paths || []
   return (
     '<p>' +
@@ -185,10 +181,13 @@ export function softwareDetails(r, name, href) {
     ' across ' +
     plural((r.chains || []).length, 'chain') +
     '. ' +
-    caveat +
+    (r.software === 'Unknown'
+      ? 'A missing or unrecognized transaction memo leaves the software unknown.'
+      : caveat) +
     '</p>' +
     timing(r) +
     memoSamples(r, name) +
+    (r.software === 'Unknown' ? unknownWallets(scope, name) : '') +
     '<h3>Routes</h3>' +
     paths
       .map(
@@ -209,6 +208,34 @@ export function softwareDetails(r, name, href) {
       )
       .join('') +
     walletList(r, name)
+  )
+}
+
+function unknownWallets(scope, name) {
+  // Only the no-memo fallback groups give us per-wallet counts.
+  const groups = (scope.groups || [])
+    .filter((g) => g.software === 'Unknown' && !g.memo && wallets(g).length === 1)
+    .sort((a, b) => count(b) - count(a))
+  if (!groups.length) return ''
+  const key = (w) => w.chain + '/' + w.signer
+  const owners = new Map()
+  for (const op of scope.operators || []) {
+    if (op.id) for (const w of wallets(op)) owners.set(key(w), op.name)
+  }
+  const named = groups.reduce((n, g) => n + (owners.has(key(g.wallets[0])) ? count(g) : 0), 0)
+  const total = groups.reduce((n, g) => n + count(g), 0)
+  return (
+    '<section class="memo-samples"><h3>Wallets without a verified memo</h3><p>' +
+    fmt(named) + ' of ' + plural(total, 'leg') + ' ' + (total === 1 ? 'matches' : 'match') +
+    ' a named operator. Wallet ownership alone cannot identify software.</p>' +
+    groups.slice(0, 3).map((g) => {
+      const w = g.wallets[0]
+      return '<div class="memo-sample"><div class="group"><bdi>' +
+        esc(owners.get(key(w)) || 'Unlisted wallet') + '</bdi><small>' +
+        name(w.chain) + ' · ' + plural(count(g), 'leg') + '</small></div><bdi class="detail">' +
+        esc(w.signer) + '</bdi></div>'
+    }).join('') +
+    '</section>'
   )
 }
 
@@ -236,7 +263,8 @@ function memoSamples(row, name) {
     )
     .join('')
   const unavailable = missing
-    ? '<p class="sample-gap">No memo text available for ' + plural(missing, 'leg') + '.</p>'
+    ? '<p class="sample-gap">No memo text available for ' + plural(missing, 'leg') +
+      ' in this feed. A transaction can have a memo even when the reader only collected the signer.</p>'
     : ''
   return (
     '<section class="memo-samples"><h3>Memo samples</h3>' +

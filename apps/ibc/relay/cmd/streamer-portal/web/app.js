@@ -174,7 +174,7 @@ function board(kind, rows, title, toggle = false) {
    .join('')}</tbody></table></div>`
      : '<p class="blank">No ' + (signer ? 'attributed winners' : 'observations') + ' in this window.</p>'
  }
- <div class="caption"><span>${signer ? grouping === 'operators' ? 'SmartStake directory and operator-listed wallets. Unlisted addresses stay separate. Select a row to inspect the mapping.' : 'Memos are self-reported. Shared or changing memos can merge or split operators. Select a row label for details.' : 'Chain totals include locally observed discovery events. Latency requires matching events.'}</span><button class="link" data-action="method">Measurement guide</button></div></section>`
+ <div class="caption"><span>${signer ? grouping === 'operators' ? 'Select an operator to inspect its signing wallets. Unlisted wallets appear separately.' : 'Memos are self-reported. Shared or changing memos can merge or split operators. Select a row label for details.' : 'Chain totals include locally observed discovery events. Latency requires matching events.'}</span><button class="link" data-action="method">Measurement guide</button></div></section>`
 }
 const motion = matchMedia('(prefers-reduced-motion: reduce)')
 motion.addEventListener('change', () => {
@@ -305,6 +305,39 @@ function status() {
     : ''
   return `<div class="ticker"><button data-action="feeds"><i class="bullet ${cfg.demo || stale.length || offline ? 'gold' : 'mint'}"></i>${cfg.demo ? 'Demo data' : esc(cfg.environment) + ' · ' + (d.feeds.length - stale.length) + '/' + d.feeds.length + ' fresh'}</button> · ${d.chains.length} readers · Updated ${clock(d.generated_ms)}</div>`
 }
+// Render outside the table's scrolling area while keeping the description
+// associated with its button for screen readers, even when visually hidden.
+let sourceTip
+function hideSource() {
+  if (sourceTip) sourceTip.hidden = true
+  sourceTip = null
+}
+function showSource(e) {
+  const button = e.target.closest('.rank-label[aria-describedby]')
+  if (!button || e.pointerType === 'touch') return
+  const tip = document.getElementById(button.getAttribute('aria-describedby'))
+  if (tip === sourceTip) return
+  hideSource()
+  sourceTip = tip
+  tip.hidden = false
+  const box = button.getBoundingClientRect()
+  const top = box.top - tip.offsetHeight - 6
+  tip.style.left = Math.max(8, Math.min(box.left, innerWidth - tip.offsetWidth - 8)) + 'px'
+  tip.style.top = (top < 8 ? box.bottom + 6 : top) + 'px'
+}
+for (const event of ['pointerover', 'focusin']) $('#view').addEventListener(event, showSource)
+for (const event of ['pointerout', 'focusout']) {
+  $('#view').addEventListener(event, (e) => {
+    const button = e.target.closest('.rank-label')
+    if (button && !button.contains(e.relatedTarget)) hideSource()
+  })
+}
+addEventListener('scroll', hideSource, true)
+addEventListener('resize', hideSource)
+document.addEventListener('click', hideSource)
+document.addEventListener('keydown', (e) => {
+  if (e.key === 'Escape') hideSource()
+})
 function render(quiet = false) {
   const [kind, a, b, c] = route(),
     form = ['transfer', 'fund'].includes(kind),
@@ -402,6 +435,7 @@ function render(quiet = false) {
         tab === 'chains' ? 'Chain dashboard' : 'Route dashboard',
         true,
       )
+  hideSource()
   $('#view').innerHTML = html
   if (form) wallet.bind(kind)
   draw()
@@ -538,7 +572,7 @@ document.addEventListener('click', (e) => {
       const row = currentScope.software[Number(val)]
       return open(
         row.software === 'Unknown' ? 'Unknown software' : row.software,
-        softwareDetails(row, name, href),
+        softwareDetails(row, name, href, currentScope),
       )
     }
     case 'packet':
