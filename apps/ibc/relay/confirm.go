@@ -35,13 +35,20 @@ func (l *ledger) confirm(ctx context.Context, node blocks, tip int64) error {
 	start := int64(r.TimeoutHeight-tx.ValidBlocks) + 1
 	end := int64(r.TimeoutHeight)
 	record := func(o outcome) error {
-		l.Outcomes[id] = o
-		if o.Status == "committed" {
-			delete(l.Queue, id)
+		members := l.PendingBatch
+		if len(members) == 0 {
+			members = []string{id}
 		}
+		for _, id := range members {
+			l.Outcomes[id] = o
+			if o.Status == "committed" {
+				delete(l.Queue, id)
+			}
+		}
+		l.PendingBatch = nil
 		l.Pending = ""
 		l.scanned = 0
-		slog.Info("relay outcome", "id", id, "hash", r.Hash, "status", o.Status, "height", o.Height, "code", o.Code)
+		slog.Info("relay outcome", "id", id, "members", members, "hash", r.Hash, "status", o.Status, "height", o.Height, "code", o.Code)
 		return l.save()
 	}
 	if r.Hash != "" {

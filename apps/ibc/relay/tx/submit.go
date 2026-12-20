@@ -32,6 +32,7 @@ type RPC interface {
 }
 
 type Config struct {
+	BatchSize int    `json:"batch_size,omitempty"`
 	ChainID   string `json:"chain_id"`
 	Address   string `json:"address"`
 	PublicKey string `json:"public_key,omitempty"`
@@ -58,6 +59,9 @@ var pricePattern = regexp.MustCompile(`^[0-9]{1,32}(\.[0-9]{1,18})?[a-z]+$`)
 var feePattern = regexp.MustCompile(`^[0-9]{1,45}[a-z]+$`)
 
 func (c Config) Validate() error {
+	if c.BatchSize < 0 || c.BatchSize > MaxBatch {
+		return errors.New("invalid batch size")
+	}
 	n, ok := networks[c.ChainID]
 	if !ok {
 		return errors.New("unsupported destination chain")
@@ -164,17 +168,21 @@ func simulate(ctx context.Context, rpc RPC, raw *txtypes.TxRaw, msgs []*codec.An
 	if resp.GasInfo == nil || resp.GasInfo.GasUsed == 0 || resp.Result == nil || len(resp.Result.MsgResponses) != len(msgs) {
 		return 0, errors.New("incomplete packet simulation")
 	}
-	i := len(msgs) - 1
-	last := resp.Result.MsgResponses[i]
-	// All three IBC channel response messages have Result as field 1.
-	var response channel.MsgRecvPacketResponse
-	if last == nil || last.TypeUrl != msgs[i].TypeUrl+"Response" {
-		return 0, errors.New("unexpected transaction response")
-	}
-	switch msgs[i].TypeUrl {
-	case "/ibc.core.channel.v1.MsgRecvPacket", "/ibc.core.channel.v1.MsgAcknowledgement", "/ibc.core.channel.v1.MsgTimeout":
-		if response.Unmarshal(last.Value) != nil || response.Result != channel.SUCCESS {
-			return 0, errors.New("packet simulation did not succeed (possibly already relayed)")
+	for i, msg := range msgs {
+		if i != len(msgs)-1 && msg.TypeUrl == updateURL {
+			continue
+		}
+		reply := resp.Result.MsgResponses[i]
+		// All three IBC channel response messages have Result as field 1.
+		var response channel.MsgRecvPacketResponse
+		if reply == nil || reply.TypeUrl != msg.TypeUrl+"Response" {
+			return 0, errors.New("unexpected transaction response")
+		}
+		switch msgs[i].TypeUrl {
+		case "/ibc.core.channel.v1.MsgRecvPacket", "/ibc.core.channel.v1.MsgAcknowledgement", "/ibc.core.channel.v1.MsgTimeout":
+			if response.Unmarshal(reply.Value) != nil || response.Result != channel.SUCCESS {
+				return 0, errors.New("packet simulation did not succeed (possibly already relayed)")
+			}
 		}
 	}
 	return resp.GasInfo.GasUsed, nil
@@ -258,7 +266,7 @@ func submitMode(ctx context.Context, rpc RPC, cfg Config, n network, packed []*c
 		out.GasLimit = (out.GasUsed*5 + 3) / 4
 		// Rehearsal nodes can understate gas for account initialization and store writes.
 		// Keep both ceilings and the exact-fee simulation, including for new accounts.
-		if record != nil {
+		if record != nil && reserve == nil {
 			out.GasLimit = testGasLimit(out.GasUsed, cfg.MaxGas)
 		}
 	}

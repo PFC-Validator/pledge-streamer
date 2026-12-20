@@ -13,6 +13,7 @@ import (
 	"github.com/PFC-Validator/pledge-streamer/apps/ibc"
 	"github.com/PFC-Validator/pledge-streamer/apps/ibc/relay/light"
 	"github.com/PFC-Validator/pledge-streamer/apps/ibc/relay/proof"
+	"github.com/PFC-Validator/pledge-streamer/apps/ibc/relay/tx"
 	abci "github.com/cometbft/cometbft/abci/types"
 	rpc "github.com/cometbft/cometbft/rpc/client"
 	ctypes "github.com/cometbft/cometbft/rpc/core/types"
@@ -180,109 +181,141 @@ func Prepare(ctx context.Context, local, peer Source, here, there ibc.End, job J
 
 // A nil ledger is the usual unsigned/API path.
 func (l *ledger) prepare(ctx context.Context, local, peer Source, here, there ibc.End, job Job, signer string) ([]sdk.Msg, error) {
-	e := job.Hint
-	if !matches(job, here, there) {
-		return nil, errors.New("packet is not on configured path")
+	return l.prepareBlock(ctx, local, peer, here, there, []Job{job}, signer)
+}
+
+// Reuse the two committed heads, event block and verified update chain.
+// Every packet still needs its own local state check and membership proof.
+func (l *ledger) prepareBlock(ctx context.Context, local, peer Source, here, there ibc.End, group []Job, signer string) ([]sdk.Msg, error) {
+	if len(group) == 0 || len(group) > tx.MaxBatch {
+		return nil, errors.New("invalid block size")
+	}
+	seen := make(map[string]bool, len(group))
+	for _, j := range group {
+		if !matches(j, here, there) || j.Hint.Height != group[0].Hint.Height || seen[j.id()] || (len(group) > 1 && j.Kind == "timeout") {
+			return nil, errors.New("incompatible block jobs")
+		}
+		seen[j.id()] = true
 	}
 	dst, now, err := head(ctx, local, here.Chain)
 	if err != nil {
 		return nil, err
 	}
-	// A restored observation can predate the peer's in-memory headers.
-	// Check terminal local state before requesting historical packet data.
-	seq, err := strconv.ParseUint(e.Sequence, 10, 64)
-	if err != nil || seq == 0 || strconv.FormatUint(seq, 10) != e.Sequence {
-		return nil, errors.New("bad sequence")
-	}
-	// A new send can reach the observer before the local store view
-	// includes it. Absence at an earlier height is not settlement.
-	if job.Kind == "timeout" && dst.RevisionHeight < uint64(e.Height) {
-		return nil, ErrWait
-	}
-	var value []byte
 	h := int64(dst.RevisionHeight)
-	if job.Kind == "recv" {
-		receipt, err := read(ctx, local, host.PacketReceiptKey("transfer", here.Channel, seq), h)
-		if err != nil {
-			return nil, err
+	var block *ctypes.ResultBlockResults
+	var src client.Height
+	var stamp, verified time.Time
+	var root []byte
+	var msgs []sdk.Msg
+	for i, job := range group {
+		e := job.Hint
+		// A restored observation can predate the peer's in-memory headers.
+		// Check terminal local state before requesting historical packet data.
+		seq, err := strconv.ParseUint(e.Sequence, 10, 64)
+		if err != nil || seq == 0 || strconv.FormatUint(seq, 10) != e.Sequence {
+			return nil, errors.New("bad sequence")
 		}
-		if len(receipt) > 0 {
-			return nil, ErrDone
-		}
-	} else {
-		value, err = read(ctx, local, host.PacketCommitmentKey("transfer", here.Channel, seq), h)
-		if err != nil {
-			return nil, err
-		}
-		if len(value) == 0 {
-			return nil, ErrDone
-		}
-	}
-	src, stamp, err := head(ctx, peer, there.Chain)
-	if err != nil {
-		return nil, err
-	}
-	var p channel.Packet
-	var ack []byte
-	if job.Kind == "timeout" && l != nil {
-		p, err = l.loadPacket(job)
-		if err != nil && !errors.Is(err, os.ErrNotExist) {
-			return nil, err
-		}
-	}
-	if p.Sequence == 0 {
-		// Legacy journals and newly queued sends can still use block results
-		// while the background writer catches up. ACKs always use peer data.
-		from := peer
-		if job.Kind == "timeout" {
-			from = local
-		} else if src.RevisionHeight <= uint64(e.Height) {
+		// A new send can reach the observer before the local store view
+		// includes it. Absence at an earlier height is not settlement.
+		if job.Kind == "timeout" && dst.RevisionHeight < uint64(e.Height) {
 			return nil, ErrWait
 		}
-		block, err := from.BlockResults(ctx, &e.Height)
+		var value []byte
+
+		if job.Kind == "recv" {
+			receipt, err := read(ctx, local, host.PacketReceiptKey("transfer", here.Channel, seq), h)
+			if err != nil {
+				return nil, err
+			}
+			if len(receipt) > 0 {
+				return nil, ErrDone
+			}
+		} else {
+			value, err = read(ctx, local, host.PacketCommitmentKey("transfer", here.Channel, seq), h)
+			if err != nil {
+				return nil, err
+			}
+			if len(value) == 0 {
+				return nil, ErrDone
+			}
+		}
+		if i == 0 {
+			src, stamp, err = head(ctx, peer, there.Chain)
+		}
 		if err != nil {
 			return nil, err
 		}
-		p, ack, err = extract(block, e)
-		if err != nil {
-			return nil, err
+		var p channel.Packet
+		var ack []byte
+		if job.Kind == "timeout" && l != nil {
+			p, err = l.loadPacket(job)
+			if err != nil && !errors.Is(err, os.ErrNotExist) {
+				return nil, err
+			}
 		}
-	}
-	if job.Kind == "recv" {
-		if expired(p, dst, now) {
-			return nil, ErrDone
+		if p.Sequence == 0 {
+			// Legacy journals and newly queued sends can still use block results
+			// while the background writer catches up. ACKs always use peer data.
+			from := peer
+			if job.Kind == "timeout" {
+				from = local
+			} else if src.RevisionHeight <= uint64(e.Height) {
+				return nil, ErrWait
+			}
+			if block == nil {
+				block, err = from.BlockResults(ctx, &e.Height)
+			}
+			if err != nil {
+				return nil, err
+			}
+			p, ack, err = extract(block, e)
+			if err != nil {
+				return nil, err
+			}
 		}
-	} else {
-		if !bytes.Equal(value, channel.CommitPacket(nil, p)) {
-			return nil, errors.New("local send commitment mismatch")
+		if job.Kind == "recv" {
+			if expired(p, dst, now) {
+				return nil, ErrDone
+			}
+		} else {
+			if !bytes.Equal(value, channel.CommitPacket(nil, p)) {
+				return nil, errors.New("local send commitment mismatch")
+			}
+			if job.Kind == "timeout" && !expired(p, src, stamp) {
+				return nil, ErrWait
+			}
 		}
-		if job.Kind == "timeout" && !expired(p, src, stamp) {
+		if i == 0 {
+			c, err := checkPath(ctx, local, here, there, h)
+			if err != nil {
+				return nil, err
+			}
+			other, err := checkPath(ctx, peer, there, here, int64(src.RevisionHeight)-1)
+			if err != nil {
+				return nil, err
+			}
+			if c.ClientId != other.Counterparty.ClientId || c.Counterparty.ClientId != other.ClientId {
+				return nil, errors.New("mismatched client pair")
+			}
+			msgs, root, verified, err = light.UpdateWithTime(ctx, peer, local, there.Chain, here.Chain, c.ClientId, src, signer)
+			if err != nil {
+				return nil, fmt.Errorf("client: %w", err)
+			}
+
+			if len(msgs)+len(group) > 32 {
+				return nil, errors.New("block exceeds message limit")
+			}
+		}
+		if job.Kind == "timeout" && !expired(p, src, verified) {
 			return nil, ErrWait
 		}
+		msg, err := proof.Build(ctx, peer, job.Kind, p, ack, src, root, signer)
+		if err != nil {
+			return nil, fmt.Errorf("packet proof: %w", err)
+		}
+		msgs = append(msgs, msg)
 	}
-	c, err := checkPath(ctx, local, here, there, h)
-	if err != nil {
-		return nil, err
-	}
-	other, err := checkPath(ctx, peer, there, here, int64(src.RevisionHeight)-1)
-	if err != nil {
-		return nil, err
-	}
-	if c.ClientId != other.Counterparty.ClientId || c.Counterparty.ClientId != other.ClientId {
-		return nil, errors.New("mismatched client pair")
-	}
-	updates, root, verified, err := light.UpdateWithTime(ctx, peer, local, there.Chain, here.Chain, c.ClientId, src, signer)
-	if err != nil {
-		return nil, fmt.Errorf("client: %w", err)
-	}
-	if job.Kind == "timeout" && !expired(p, src, verified) {
-		return nil, ErrWait
-	}
-	msg, err := proof.Build(ctx, peer, job.Kind, p, ack, src, root, signer)
-	if err != nil {
-		return nil, fmt.Errorf("packet proof: %w", err)
-	}
-	return append(updates, msg), nil
+	return msgs, nil
 }
 
 func matches(j Job, local, peer ibc.End) bool {

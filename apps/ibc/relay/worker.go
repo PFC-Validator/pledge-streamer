@@ -322,7 +322,15 @@ func (w *worker) loop(ctx context.Context) error {
 						return err
 					}
 				}
-				for _, j := range todo {
+				limit := 1
+				if w.cfg.Tx != nil && w.cfg.Tx.BatchSize > 1 {
+					limit = w.cfg.Tx.BatchSize
+					if w.ledger != nil && w.ledger.limit >= 0 {
+						limit = min(limit, w.ledger.limit-len(w.ledger.Attempts))
+					}
+					orderJobs(todo)
+				}
+				for i, j := range todo {
 					id := j.id()
 					if w.ledger != nil {
 						if w.ledger.failed {
@@ -338,6 +346,33 @@ func (w *worker) loop(ctx context.Context) error {
 					seen := state[id]
 					if seen.done || time.Now().Before(seen.next) {
 						continue
+					}
+					if group := blockJobs(todo[i:], state, limit, time.Now()); len(group) > 1 {
+						err = w.attemptBlock(ctx, r, group)
+						// The next header commits the event block. Keep the group intact
+						// while waiting instead of racing the single-packet dispatcher.
+						if errors.Is(err, ErrWait) || (err == nil && w.ledger == nil) {
+							next := time.Now().Add(150 * time.Millisecond)
+							for _, member := range group {
+								state[member.id()] = mark{next: next, done: err == nil}
+							}
+							continue
+						}
+						if w.ledger != nil && w.ledger.failed {
+							return errors.New("batch journal persistence failed")
+						}
+						if w.ledger != nil && w.ledger.Pending != "" {
+							if err != nil {
+								warn(v.chain+"/batch", err)
+							}
+							break
+						}
+						// No signature or reservation exists. Isolate a stale packet or
+						// oversized batch by using the original single-packet path this pass.
+						limit = 1
+						if err != nil && !errors.Is(err, ErrDone) {
+							warn(v.chain+"/batch", err)
+						}
 					}
 					err = w.attempt(ctx, r, j)
 					switch {

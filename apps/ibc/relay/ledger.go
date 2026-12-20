@@ -14,19 +14,20 @@ import (
 // Reserve before signing. A lost response or crash must never grant a second
 // attempt at the same packet, or reset the operator's lifetime attempt budget.
 type ledger struct {
-	Queue    map[string]Job     `json:"queue"`
-	Outcomes map[string]outcome `json:"outcomes"`
-	scanned  int64
-	Chain    string               `json:"chain"`
-	Account  string               `json:"account"`
-	Attempts map[string]tx.Result `json:"attempts"`
-	Pending  string               `json:"pending"`
-	lock     *os.File
-	file     string
-	limit    int
-	observed map[ibc.Event]bool
-	packets  chan []Job
-	failed   bool
+	PendingBatch []string           `json:"pending_batch,omitempty"`
+	Queue        map[string]Job     `json:"queue"`
+	Outcomes     map[string]outcome `json:"outcomes"`
+	scanned      int64
+	Chain        string               `json:"chain"`
+	Account      string               `json:"account"`
+	Attempts     map[string]tx.Result `json:"attempts"`
+	Pending      string               `json:"pending"`
+	lock         *os.File
+	file         string
+	limit        int
+	observed     map[ibc.Event]bool
+	packets      chan []Job
+	failed       bool
 }
 
 func openLedger(path, chain, account string, limit int) (*ledger, error) {
@@ -53,7 +54,7 @@ func openLedger(path, chain, account string, limit int) (*ledger, error) {
 			f.Close()
 			return nil, err
 		}
-	} else if err != nil || json.Unmarshal(b, v) != nil || v.Chain != chain || v.Account != account || v.Attempts == nil || v.Queue == nil || v.Outcomes == nil || v.Pending != "" && v.Attempts[v.Pending].TimeoutHeight == 0 {
+	} else if err != nil || json.Unmarshal(b, v) != nil || v.Chain != chain || v.Account != account || v.Attempts == nil || v.Queue == nil || v.Outcomes == nil || !v.validPendingGroup() || v.Pending != "" && v.Attempts[v.Pending].TimeoutHeight == 0 {
 		f.Close()
 		return nil, errors.New("journal is invalid or belongs to another signer")
 	}

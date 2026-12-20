@@ -52,6 +52,16 @@ To run the optional read-only check on forwarded ports, set `STREAMER_TEST_CHAIN
 * For real submission, configure `tx.broadcast=true`, absolute `tx.signer`, a persistent absolute `journal` file, and `max_attempts`. Enable the local submission interface and launch with `-broadcast`. The executable receives binary protobuf SignDoc bytes on stdin and returns exactly 64 low-S R||S bytes on stdout. It must independently enforce chain, signer, allowed messages, channels, spend and fee policy. Use SHA-256 on Phoenix and Osmosis, Keccak-256 on Injective. No mnemonic is accepted.
 * One exclusive journal per account records a lifetime ceiling of 1 to 10,000 attempts. The fee ceiling is per attempt. A durable reservation happens before signing. A signer failure or ambiguous RPC response consumes that reservation. The worker never automatically signs the same action twice. On restart keep both the journal and its lock file. Review failures before authorizing any manual retry.
 
+### Block-level batching
+
+Set `tx.batch_size` to a number from 2 through 16 in a worker profile to enable batching. Zero, one or an omitted field preserves single-packet operation. Start with unsigned simulation and check that the signer independently enforces the same policy before enabling live mode. The separate race probe still measures single packets.
+
+A worker groups eligible receives and acknowledgements from the same peer block on one unordered transfer route. It waits for a header that commits the event block, without starting a collection timer. It reads the event block once, shares one verified client update sequence and checks a separate proof for every packet. Timeouts stay independent. A partial observer feed or the size cap can split a block across multiple transactions.
+
+The transaction must fit 32 messages including updates, plus the configured gas and fee ceilings. Every packet response must succeed in simulation. Before reservation, a stale member or oversized transaction falls back to individual processing. In live mode the journal reserves all members together, counting each against any configured attempt limit. It records one hash before broadcast. A signer failure, ambiguous submission or chain rejection retains every reservation. A transaction outcome describes inclusion and execution. Check packet events for individual race winners.
+
+Allow a pending batch to settle before rolling back to an older binary. Preserve the journal, lock and packet directory. Disabling batching leaves the new binary able to confirm an existing batch. No fee grant or automatic change to the fee payer is implied.
+
 ### Timeout recovery after pruning
 
 The observer holds up to 2,048 block times and 512 events. A live source worker queues up to 4,096 outstanding jobs in its signing journal. A background writer retrieves each observed outgoing transfer from local committed results, checks its outstanding commitment and saves the exact IBC packet under `<journal>.packets/`. This works even if the peer is offline. Receives and acknowledgements still use the normal peer evidence. Unsigned clients do not create a journal.
