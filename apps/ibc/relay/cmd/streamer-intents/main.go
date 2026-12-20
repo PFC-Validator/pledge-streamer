@@ -186,7 +186,10 @@ func main() {
 		log.Fatal((&http.Server{Addr: "127.0.0.1:8819", Handler: local, ReadTimeout: 4 * time.Second, WriteTimeout: 5 * time.Second}).ListenAndServe())
 	}()
 	if c.Admissions != "" {
-		go s.admissions()
+		go s.subscribe(false)
+		if os.Getenv("OBSERVE_ENTRY") == "1" {
+			go s.subscribe(true)
+		}
 		mux := http.NewServeMux()
 		mux.HandleFunc("POST /packet", s.receive)
 		go func() {

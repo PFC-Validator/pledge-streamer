@@ -330,3 +330,15 @@ func TestPacketPollWithoutHints(t *testing.T) {
 		t.Fatal("missing packet poll or backoff")
 	}
 }
+
+func TestPrefetchBoundaries(t *testing.T) {
+	o, n := sourceFixture(t)
+	o.pending = &pendingReads{index: 0, height: 100}
+	if o.prefetched(1, 100) != nil || o.prefetched(0, 101) != nil || o.prefetched(0, 100) == nil {
+		t.Fatal("reused different source or height")
+	}
+	if _, err := o.BlockResults(t.Context(), &o.pending.height); err == nil {
+		t.Fatal("speculative data leaked to verified RPC")
+	}
+	_ = n
+}

@@ -76,3 +76,25 @@ func TestLateAndDuplicate(t *testing.T) {
 		t.Fatal("mixed packets")
 	}
 }
+
+func TestEntryIsIndependent(t *testing.T) {
+	s, m := pair()
+	now := time.Now().UTC()
+	s.b.record(m, now, "")
+	s.b.record(message{path: m.path, Packet: m.Packet, Phase: "entry"}, now.Add(time.Second), "rejected")
+	s.b.record(message{path: m.path, Packet: m.Packet, Phase: "entry"}, now.Add(2*time.Second), "accepted")
+	for _, r := range s.b.rows {
+		if r.EntryHash != "rejected" || r.Admitted != nil || r.EntryLead != nil {
+			t.Fatal("entry is not admission")
+		}
+	}
+	m.Phase = "admission"
+	s.b.record(m, now.Add(3*time.Second), "accepted")
+	m.Phase = "proof"
+	s.b.record(m, now, "")
+	for _, r := range s.b.rows {
+		if *r.Lead-*r.EntryLead != 2000000 || r.AdmissionHash != "accepted" {
+			t.Fatal("mixed timing")
+		}
+	}
+}

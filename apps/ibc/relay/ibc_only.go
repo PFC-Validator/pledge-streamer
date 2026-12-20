@@ -35,6 +35,7 @@ import (
 // IBCOnly is a verified, read-only Source for a relay. There is no ABCI
 // application or signing key here. Genesis and validator state stay remote.
 type IBCOnly struct {
+	Fast         bool     `json:"fast_prefetch,omitempty"`
 	ProofOnly    bool     `json:"proof_only,omitempty"`
 	AwaitChannel bool     `json:"await_channel,omitempty"`
 	Providers    []string `json:"providers"`
@@ -127,6 +128,7 @@ type checkedBlock struct {
 	validators *cm.ValidatorSet
 }
 type onlyReader struct {
+	pending   *pendingReads
 	published ibc.Snapshot
 	recent    map[int64]*recentReads
 	cfg       Config
@@ -328,10 +330,20 @@ func (s checkedStore) verified(ctx context.Context, path string, key cbytes.HexB
 		return nil, errors.New("unverified query height or path")
 	}
 	opts.Prove = true
+	if s.recent != nil && s.recent.pending != nil {
+		if v := s.recent.pending.queries[string(key)]; v != nil {
+			if hit, err := s.checkResponse(key, opts, v); err == nil {
+				return hit, nil
+			}
+		}
+	}
 	v, e := s.source.ABCIQueryWithOptions(ctx, path, key, opts)
 	if e != nil {
 		return nil, e
 	}
+	return s.checkResponse(key, opts, v)
+}
+func (s checkedStore) checkResponse(key cbytes.HexBytes, opts rpc.ABCIQueryOptions, v *core.ResultABCIQuery) (*core.ResultABCIQuery, error) {
 	if v == nil || v.Response.Code != 0 || v.Response.Height != opts.Height || !bytes.Equal(key, v.Response.Key) || v.Response.ProofOps == nil {
 		return nil, errors.New("wrong IBC proof response")
 	}
@@ -443,7 +455,14 @@ func (o *onlyReader) step(ctx context.Context, index int, block blockHint) error
 	var ok, bad int64
 	status.ProofOnly = o.cfg.IBCOnly.ProofOnly
 	if !status.ProofOnly {
-		res, e := resultRead(ctx, n, h)
+		var res *core.ResultBlockResults
+		if p := o.prefetched(index, h); p != nil && checkResults(p.results, tip.header) == nil {
+			res = p.results
+			cache.pending = p
+		}
+		if res == nil {
+			res, e = resultRead(ctx, n, h)
+		}
 		if e != nil {
 			return fmt.Errorf("results: %w", e)
 		}
@@ -665,6 +684,9 @@ func (o *onlyReader) loop(ctx context.Context, blocks <-chan blockHint) error {
 			if err == nil {
 				pending = blockHint{}
 				success = true
+				if o.cfg.IBCOnly.Fast && !o.cfg.IBCOnly.ProofOnly && time.Since(o.last.header.Time) < 6*time.Second {
+					go o.prefetch(ctx, idx, o.last.header.Height)
+				}
 				break
 			}
 			if ctx.Err() != nil {
@@ -690,6 +712,13 @@ func (o *onlyReader) loop(ctx context.Context, blocks <-chan blockHint) error {
 		}
 		if (success || waiting) && !o.cfg.IBCOnly.ProofOnly && o.last != nil && o.onCommit == nil {
 			delay = min(delay, packetPollDelay(time.Since(o.last.header.Time), waiting))
+			if o.cfg.IBCOnly.Fast {
+				if waiting {
+					delay = 190 * time.Millisecond
+				} else {
+					delay = min(delay, 550*time.Millisecond)
+				}
+			}
 		}
 		if !success && !waiting && o.onCommit != nil {
 			select {
@@ -776,6 +805,9 @@ func runObserver(ctx context.Context, c Config, notify func(ibc.Snapshot), trans
 	if !c.IBCOnly.ProofOnly {
 		// Loopback only. The mesh and relay snapshot never carry discovery.
 		mux.HandleFunc("GET /ibc/discovery", o.discovery)
+		if c.IBCOnly.Fast {
+			mux.HandleFunc("GET /ibc/preview", o.previews)
+		}
 	}
 	mux.Handle("/", readOnlyHandler(o, o.snapshot, true))
 	u, _ := url.Parse(c.RPC)
