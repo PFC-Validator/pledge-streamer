@@ -63,19 +63,20 @@ type row struct {
 	created time.Time
 }
 type status struct {
-	Results     int64     `json:"results_height"`
-	Network     string    `json:"network"`
-	Chain       string    `json:"chain_id"`
-	Height      int64     `json:"height"`
-	Updated     time.Time `json:"last_tip_at"`
-	Connected   bool      `json:"admissions_connected"`
-	Gaps        uint64    `json:"stream_gaps"`
-	BlockGaps   uint64    `json:"block_gaps"`
-	Failures    uint64    `json:"delivery_failures"`
-	ProofErrors uint64    `json:"proof_errors"`
-	Rejected    uint64    `json:"rejected"`
-	Evictions   uint64    `json:"evictions"`
-	Sent        uint64    `json:"delivered"`
+	UnmatchedACK uint64    `json:"unmatched_acks"`
+	Results      int64     `json:"results_height"`
+	Network      string    `json:"network"`
+	Chain        string    `json:"chain_id"`
+	Height       int64     `json:"height"`
+	Updated      time.Time `json:"last_tip_at"`
+	Connected    bool      `json:"admissions_connected"`
+	Gaps         uint64    `json:"stream_gaps"`
+	BlockGaps    uint64    `json:"block_gaps"`
+	Failures     uint64    `json:"delivery_failures"`
+	ProofErrors  uint64    `json:"proof_errors"`
+	Rejected     uint64    `json:"rejected"`
+	Evictions    uint64    `json:"evictions"`
+	Sent         uint64    `json:"delivered"`
 }
 type book struct {
 	sync.Mutex

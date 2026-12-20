@@ -119,6 +119,17 @@ func (s *monitor) scan(b *core.ResultBlockResults, at time.Time) []message {
 				}
 				event := ibc.Event{Kind: e.Type, Src: ibc.End{Chain: p.SrcChain, Channel: src}, Dst: ibc.End{Chain: p.DstChain, Channel: dst}, Sequence: seq, Height: b.Height}
 				q, err := relay.ExtractPacket(b, event)
+				if err != nil && e.Type == ibc.Acknowledge {
+					var ok bool
+					q, ok = s.lookupAck(e, p, at)
+					if !ok {
+						s.b.Lock()
+						s.b.UnmatchedACK++
+						s.b.Unlock()
+						continue
+					}
+					err = nil
+				}
 				if err != nil {
 					s.b.Lock()
 					s.b.BlockGaps++
@@ -128,6 +139,7 @@ func (s *monitor) scan(b *core.ResultBlockResults, at time.Time) []message {
 				m := message{path: p, Block: b.Height, Phase: e.Type, Packet: q}
 				switch e.Type {
 				case ibc.Send:
+					s.remember(q, at)
 					m.Phase = "hint"
 					sends = append(sends, m)
 					s.enqueue(m)
@@ -179,7 +191,20 @@ func (s *monitor) follow(ctx context.Context) {
 	}
 	// Never load historical blocks on startup. External readers require H+1
 	// before returning H. An embedded reader can deliver the hint at H.
-	for range time.Tick(200 * time.Millisecond) {
+	// Poll faster only while a newly observed send is waiting on H+1.
+	ticker := time.NewTicker(200 * time.Millisecond)
+	defer ticker.Stop()
+	fast := false
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-ticker.C:
+		}
+		if fast && len(pending) == 0 {
+			ticker.Reset(200 * time.Millisecond)
+			fast = false
+		}
 		tip, err := s.rpc.Commit(ctx, nil)
 		if err != nil || tip == nil || tip.Header == nil || tip.ChainID != s.Chain || !fresh(tip.Time, time.Now()) {
 			continue
@@ -211,6 +236,10 @@ func (s *monitor) follow(ctx context.Context) {
 				break
 			}
 			pending = append(pending, s.scan(b, time.Now().UTC())...)
+			if !fast && len(pending) > 0 && pending[0].Block == tip.Height {
+				ticker.Reset(50 * time.Millisecond)
+				fast = true
+			}
 			last = n
 			s.b.Lock()
 			s.b.Results = n
