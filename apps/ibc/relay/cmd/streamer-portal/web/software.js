@@ -16,11 +16,31 @@ const caveat = 'Memos are self-reported. Shared or changing memos can merge or s
 const identity = (r) => (r.source ? (r.id ? r.name : address(r.name)) : r.memo ? r.label : address(r.signer || r.label))
 const share = (n, total) => (n && n / total < 0.001 ? '<0.1%' : ((100 * n) / total).toFixed(1) + '%')
 
+const candidate = (row) => row.id?.startsWith('candidate-')
+
+function unknownBreakdown(row, details = false) {
+  if (!row || row.software !== 'Unknown') return ''
+  const reasons = [
+    ['Missing memo', row.missing_memo, 'Verified transaction data is unavailable or still being collected.'],
+    ['Empty memo', row.empty_memo, 'The verified transaction has no memo text.'],
+    ['Unrecognised software', row.unrecognised_software, 'The verified memo names no recognised client or names several.'],
+    ['Excluded memo', row.excluded_memo, 'The transaction mixes relay and other messages, or the memo cannot be displayed safely.'],
+  ]
+  // Earlier feeds cannot distinguish a missing memo from an empty one.
+  if (!reasons.some(([, n]) => n)) return ''
+  return '<div class="memo-reasons' + (details ? ' expanded' : '') + '">' +
+    reasons.filter(([, n], i) => i < 3 || n).map(([label, n, note]) =>
+      '<div><span>' + label + '</span><b>' + fmt(n || 0) + '</b>' +
+      (details ? '<small>' + note + '</small>' : '') + '</div>',
+    ).join('') + '</div>'
+}
+
 export function softwarePanel(scope, name, link = false) {
   const rows = scope.software || []
   const total = rows.reduce((n, r) => n + count(r), 0)
   const all = count(scope.total || scope) + (scope.discovered || []).reduce((n, row) => n + count(row), 0)
   const mapped = (scope.operators || []).filter((r) => r.id).reduce((n, r) => n + count(r), 0)
+  const candidates = (scope.operators || []).filter(candidate).reduce((n, r) => n + count(r), 0)
   const groups = scope.active_relayers || 0
   const summary =
     '<div class="activity"><span><b>' +
@@ -37,7 +57,8 @@ export function softwarePanel(scope, name, link = false) {
     summary +
     '</div>' +
     (total
-      ? '<p class="scope-note">Share of <b>' + fmt(total) + '</b> receive and ACK legs with identified signers. ' + fmt(mapped) + ' matched an operator. ' + plural(total - mapped, 'leg') + ' with unlisted wallets · ' + plural(Math.max(0, all - total), 'leg') + ' without a signer.</p><div class="shares" aria-hidden="true">' +
+      ? '<p class="scope-note">Share of <b>' + fmt(total) + '</b> receive and ACK legs with identified signers. ' + fmt(mapped - candidates) + ' matched an operator. ' +
+        (candidates ? plural(candidates, 'leg') + ' with candidate operators · ' : '') + plural(total - mapped, 'leg') + ' with unlisted wallets · ' + plural(Math.max(0, all - total), 'leg') + ' without a signer.</p><div class="shares" aria-hidden="true">' +
         rows
           .map((r) => '<span style="background:' + color(r) + ';flex:' + count(r) + '"></span>')
           .join('') +
@@ -77,7 +98,7 @@ export function softwarePanel(scope, name, link = false) {
               '</span></button>',
           )
           .join('') +
-        '</div>'
+        '</div>' + unknownBreakdown(rows.find((r) => r.software === 'Unknown'))
       : '<p class="list">' +
         (all
           ? 'No signing wallets observed for these legs.'
@@ -153,7 +174,9 @@ export function identityDetails(r, groups, name) {
       ? '<a class="link" target="_blank" rel="noopener" href="https://github.com/SmartStake/relayers/blob/main/relayers/' + r.id + '.json">SmartStake record ↗</a>'
       : ''
     return '<h3>' + esc(r.id ? r.name : 'Unlisted wallet') + '</h3><p>' + esc(r.source) + ' · Exact chain and signing address</p>' + evidence + timing(r) + walletList(r, name) +
-      '<p>Directory listings are self-reported. A shared memo alone never assigns a wallet to an operator.</p>'
+      (candidate(r)
+        ? '<p>These exact wallets used matching relay memos. The operator claim is provisional and does not establish ownership or identify software on other transactions.</p>'
+        : '<p>Directory listings are self-reported. A shared memo alone never assigns a wallet to an operator.</p>')
   }
   if (!r.signer) return memo(r) + timing(r) + walletList(r, name) + '<p>' + caveat + '</p>'
   const labels = groups.filter((g) =>
@@ -182,10 +205,11 @@ export function softwareDetails(r, name, href, scope = {}) {
     plural((r.chains || []).length, 'chain') +
     '. ' +
     (r.software === 'Unknown'
-      ? 'A missing or unrecognized transaction memo leaves the software unknown.'
+      ? 'Counts below cover only legs with an identified signer.'
       : caveat) +
     '</p>' +
     timing(r) +
+    unknownBreakdown(r, true) +
     memoSamples(r, name) +
     (r.software === 'Unknown' ? unknownWallets(scope, name) : '') +
     '<h3>Routes</h3>' +
@@ -220,12 +244,15 @@ function unknownWallets(scope, name) {
   const key = (w) => w.chain + '/' + w.signer
   const owners = new Map()
   for (const op of scope.operators || []) {
-    if (op.id) for (const w of wallets(op)) owners.set(key(w), op.name)
+    if (op.id && !candidate(op)) for (const w of wallets(op)) owners.set(key(w), op.name)
   }
   const named = groups.reduce((n, g) => n + (owners.has(key(g.wallets[0])) ? count(g) : 0), 0)
   const total = groups.reduce((n, g) => n + count(g), 0)
+  for (const op of scope.operators || []) {
+    if (candidate(op)) for (const w of wallets(op)) owners.set(key(w), op.name)
+  }
   return (
-    '<section class="memo-samples"><h3>Wallets without a verified memo</h3><p>' +
+    '<section class="memo-samples"><h3>Wallets without a usable memo</h3><p>' +
     fmt(named) + ' of ' + plural(total, 'leg') + ' ' + (total === 1 ? 'matches' : 'match') +
     ' a named operator. Wallet ownership alone cannot identify software.</p>' +
     groups.slice(0, 3).map((g) => {
@@ -241,7 +268,8 @@ function unknownWallets(scope, name) {
 
 function memoSamples(row, name) {
   const samples = row.examples || []
-  const missing = row.unavailable || 0
+  const missing = row.missing_memo || row.empty_memo || row.excluded_memo || row.unrecognised_software
+    ? 0 : row.unavailable || 0
   if (!samples.length && !missing) return ''
   const notes = samples.some((x) => x.rpc)
     ? '<p>Public RPC samples match the winning packet and signer. Streamer could not verify the block locally, so these samples do not affect software counts or wallet grouping.</p>'

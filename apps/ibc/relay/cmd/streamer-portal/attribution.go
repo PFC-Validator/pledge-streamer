@@ -128,10 +128,15 @@ type memoExample struct {
 	Count int    `json:"count"`
 }
 type softwareScore struct {
-	Software    string        `json:"software"`
-	Examples    []memoExample `json:"examples,omitempty"`
-	Unavailable int           `json:"unavailable"`
-	examples    map[memoExample]int
+	Missing      int           `json:"missing_memo,omitempty"`
+	Empty        int           `json:"empty_memo,omitempty"`
+	Excluded     int           `json:"excluded_memo,omitempty"`
+	Unrecognised int           `json:"unrecognised_software,omitempty"`
+	Recovered    int           `json:"recovered_legs,omitempty"`
+	Software     string        `json:"software"`
+	Examples     []memoExample `json:"examples,omitempty"`
+	Unavailable  int           `json:"unavailable"`
+	examples     map[memoExample]int
 	participants
 	Paths  []*softwarePath `json:"paths"`
 	byPath map[discoveredPath]*softwarePath

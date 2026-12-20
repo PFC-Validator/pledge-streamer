@@ -145,3 +145,36 @@ already advanced. A missing local clock can use the authenticated H+1 commit
 time for passive activity counts only. Such packets are labeled and excluded
 from all latency samples. Verified external readers skip signer lookups beyond
 their 2,048-block result window. An unrecoverable gap stays visible.
+
+### Verified transaction memo collection
+
+To cover both configured paths and discovered paths, set each private feed's
+`memo_rpc` to an explicit HTTPS Comet RPC endpoint. The portal uses a separate
+client with no bridge certificate and sends only a block height. This option
+requires the mTLS observation bridge and an outbound allowlist for that provider.
+Omit the setting to disable background collection for a feed. The dashboard
+and its visitors cannot submit lookup work or select an RPC.
+
+A successful local result supplies the transaction position and signer. The
+portal checks the chain, height, local header hash and transaction data root,
+then matches the exact receive or ACK, signer, ports, channels and sequence.
+It retains the label or evidence state with the packet. It discards block bodies
+and never displays packet data or nonempty memos from mixed transactions.
+A missing local header leaves a gap. Public samples cannot fill it.
+
+The newest eligible heights run first. One job can cover many legs. Each feed
+starts at most one job per 400 ms with two in flight and a six-second deadline.
+The process allows six concurrent jobs. Failed heights back off from one minute
+to twelve hours. A new indexed leg costs one local commit read per height.
+Older legs without an index can require one additional local results read.
+The existing retention window, network slug and verified external reader
+history bound the eligible records. Successes survive restarts.
+
+The Unknown total includes missing evidence, verified empty memos, unrecognised
+software and excluded text. Each classified software row reports `recovered_legs`
+for labels supplied by this collector. Compare these with the same window's
+signer denominator. The `streamer_portal_memo_*` metrics separate local header
+and result calls, public block requests, matched legs and incomplete jobs.
+Counters reset at portal restart. IDs prefixed with `candidate-` group explicitly
+reviewed wallets provisionally. Candidate counts are separate from named
+directory matches and never determine a transaction's software.

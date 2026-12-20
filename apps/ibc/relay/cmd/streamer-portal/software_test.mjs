@@ -145,3 +145,19 @@ test('unknown software examples match chain and signer and exclude shared memo c
   assert.doesNotMatch(html, /Wrong chain|<listed>/)
   assert.doesNotMatch(softwareDetails(group, name, () => '#', scope), /Wallets without/)
 })
+
+test('unknown reasons distinguish unavailable, verified empty, excluded and unknown labels', () => {
+  const row = {...extra, receive: leg(9), missing_memo: 4, empty_memo: 3,
+    excluded_memo: 1, unrecognised_software: 2, unavailable: 8}
+  const op = {...extra, id:'candidate-one', source:'Relay memo', name:'One (candidate)'}
+  const panel = softwarePanel({...row, software:[row], operators:[op]},name)
+  for (const [label, count] of [['Missing memo',4],['Empty memo',3],['Unrecognised software',2],['Excluded memo',1]])
+    assert.ok(panel.includes(label+'</span><b>'+count+'</b>'))
+  assert.match(panel,/0 matched an operator/)
+  assert.match(panel,/1 leg with candidate operators/)
+  assert.match(identityDetails(op,[],name),/provisional/)
+  const dialog = softwareDetails(row,name,()=>'',{groups:[extra],operators:[op]})
+  assert.match(dialog,/verified transaction has no memo/)
+  assert.doesNotMatch(dialog,/No memo text available for 8/)
+  assert.match(dialog,/0 of 1 leg matches/)
+})

@@ -21,6 +21,7 @@ import (
 )
 
 type Feed struct {
+	MemoRPC       string   `json:"memo_rpc,omitempty"`
 	BridgeResults bool     `json:"bridge_results,omitempty"`
 	Chain         string   `json:"chain"`
 	Name          string   `json:"name"`
@@ -31,6 +32,7 @@ type Feed struct {
 	TLS           string   `json:"tls,omitempty"`
 }
 type feedHealth struct {
+	Memo *memoTotals `json:"memo_collection,omitempty"`
 	discoveryHealth
 	Chain     string `json:"chain"`
 	Name      string `json:"name"`
@@ -55,6 +57,8 @@ type portalState struct {
 	Dropped  int64
 }
 type Analytics struct {
+	memoStats    map[string]memoTotals
+	memoSlots    chan struct{}
 	owners       directory
 	adapters     map[string]*localDiscovery
 	discovery    discoveryState
@@ -82,7 +86,7 @@ const packetLimit = 100000
 const retentionMS = int64(7 * 24 * 3600000)
 
 func NewAnalytics(feeds []Feed, file string) (*Analytics, error) {
-	a := &Analytics{adapters: map[string]*localDiscovery{}, file: file, feeds: append([]Feed(nil), feeds...), health: map[string]feedHealth{}, known: map[string]bool{}, clients: map[string]*http.Client{}, history: map[packetKey]savedObservation{}}
+	a := &Analytics{memoStats: map[string]memoTotals{}, memoSlots: make(chan struct{}, 6), adapters: map[string]*localDiscovery{}, file: file, feeds: append([]Feed(nil), feeds...), health: map[string]feedHealth{}, known: map[string]bool{}, clients: map[string]*http.Client{}, history: map[packetKey]savedObservation{}}
 	if len(feeds) > 64 {
 		return nil, errors.New("too many readers")
 	}
@@ -98,7 +102,12 @@ func NewAnalytics(feeds []Feed, file string) (*Analytics, error) {
 		a.known[f.Chain] = true
 		slugs[f.Slug] = true
 		h := feedHealth{discoveryHealth: discoveryHealth{Status: "unsupported", Source: "observer"}, Chain: f.Chain, Name: f.Name, Slug: f.Slug, Mode: f.Mode, Status: "unsupported", RaceFeeds: len(f.Races)}
-		if f.BridgeResults {
+		if f.MemoRPC != "" {
+			if _, err := newMemoReader(Bridge{ExecutionRPC: f.MemoRPC}, nil); err != nil {
+				return nil, err
+			}
+		}
+		if f.BridgeResults || f.MemoRPC != "" {
 			u, e := url.Parse(f.Observations)
 			if e != nil || f.TLS == "" || u.Scheme != "https" || u.EscapedPath() != "/ibc/observations" || !strings.HasSuffix(f.Observations, "/ibc/observations") {
 				return nil, errors.New("discovery requires a dedicated mTLS bridge")
@@ -546,6 +555,10 @@ func (a *Analytics) Run(ctx context.Context) {
 		if feed.TLS != "" && strings.HasSuffix(feed.Observations, "/ibc/observations") {
 			workers.Add(1)
 			go func() { defer workers.Done(); a.enrich(ctx, feed) }()
+			if feed.MemoRPC != "" {
+				workers.Add(1)
+				go func() { defer workers.Done(); a.collectMemos(ctx, feed) }()
+			}
 			if feed.Mode == "embedded" {
 				workers.Add(1)
 				go func() {

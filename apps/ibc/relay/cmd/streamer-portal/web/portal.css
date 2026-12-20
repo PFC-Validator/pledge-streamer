@@ -1481,3 +1481,47 @@ h1 {
 .software .scope-note b { color: var(--white); }
 
 .software .observed-share { display:block; margin-top: .25rem; color:var(--gray); }
+
+.memo-reasons {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px 24px;
+  margin: 0 24px 14px;
+  padding-top: 12px;
+  border-top: 1px solid var(--ruler);
+  color: var(--gray);
+  font-size: 13px;
+}
+.memo-reasons::before {
+  content: 'Unknown';
+  color: var(--white);
+  font-weight: 600;
+}
+.memo-reasons div {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 2px 8px;
+  justify-content: space-between;
+}
+.memo-reasons b {
+  color: var(--white);
+}
+.memo-reasons.expanded {
+  display: grid;
+  margin: 15px 0;
+  gap: 12px;
+}
+.memo-reasons.expanded::before {
+  content: none;
+}
+.memo-reasons small {
+  flex-basis: 100%;
+  font-size: 12px;
+}
+@media (max-width: 640px) {
+  .software .memo-reasons {
+    display: grid;
+    margin-inline: 15px;
+    gap: 4px;
+  }
+}

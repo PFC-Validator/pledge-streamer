@@ -104,9 +104,11 @@ func (a *Analytics) loadDiscovery() error {
 				}
 				if source {
 					prior.AckHeight, prior.AckSigner = t.AckHeight, t.AckSigner
+					prior.AckMemo, prior.AckEvidence, prior.AckPosition = t.AckMemo, t.AckEvidence, t.AckPosition
 					prior.Send, prior.Ack, prior.Timeout = t.Send, t.Ack, t.Timeout
 				} else {
 					prior.RecvHeight, prior.RecvSigner = t.RecvHeight, t.RecvSigner
+					prior.RecvMemo, prior.RecvEvidence, prior.RecvPosition = t.RecvMemo, t.RecvEvidence, t.RecvPosition
 					prior.Recv, prior.Written = t.Recv, t.Written
 				}
 				rows[seq] = prior

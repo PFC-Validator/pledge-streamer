@@ -34,6 +34,9 @@ func (e outcomeEvent) fields() map[string]string {
 }
 
 func outcomeSigners(raw []byte, h int64) (map[legKey]string, bool) {
+	return indexedOutcomes(raw, h, nil)
+}
+func indexedOutcomes(raw []byte, h int64, positions map[legKey]int) (map[legKey]string, bool) {
 	var b struct {
 		Height json.Number
 		Txs    []struct {
@@ -45,7 +48,7 @@ func outcomeSigners(raw []byte, h int64) (map[legKey]string, bool) {
 		return nil, false
 	}
 	winners := map[legKey]string{}
-	for _, tx := range b.Txs {
+	for txIndex, tx := range b.Txs {
 		if tx.Code != "" && tx.Code != "0" {
 			continue
 		}
@@ -87,6 +90,9 @@ func outcomeSigners(raw []byte, h int64) (map[legKey]string, bool) {
 				continue
 			}
 			winners[k] = senders[action{a["msg_index"], ev.Type}]
+			if positions != nil {
+				positions[k] = txIndex + 1
+			}
 		}
 	}
 	return winners, true
@@ -177,6 +183,9 @@ func (a *Analytics) creditBlock(chain string, h int64, winners map[legKey]string
 	return a.creditAt(chain, h, winners, 0)
 }
 func (a *Analytics) creditAt(chain string, h int64, winners map[legKey]string, legacyAt int64) int {
+	return a.creditIndexed(chain, h, winners, legacyAt, nil)
+}
+func (a *Analytics) creditIndexed(chain string, h int64, winners map[legKey]string, legacyAt int64, positions map[legKey]int) int {
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	n := 0
@@ -203,8 +212,10 @@ func (a *Analytics) creditAt(chain string, h int64, winners map[legKey]string, l
 				switch {
 				case k.Kind == ibc.Receive && p.Destination == chain && q.RecvHeight == h && q.RecvSigner == "":
 					q.RecvSigner = signer
+					q.RecvPosition = positions[k]
 				case k.Kind == ibc.Acknowledge && p.Source == chain && q.AckHeight == h && q.AckSigner == "":
 					q.AckSigner = signer
+					q.AckPosition = positions[k]
 				default:
 					continue
 				}
@@ -235,8 +246,10 @@ func (a *Analytics) creditAt(chain string, h int64, winners map[legKey]string, l
 		switch {
 		case k.Kind == ibc.Receive && path.Destination == chain && t.RecvHeight == h && t.RecvSigner == "":
 			t.RecvSigner = signer
+			t.RecvPosition = positions[k]
 		case k.Kind == ibc.Acknowledge && path.Source == chain && t.AckHeight == h && t.AckSigner == "":
 			t.AckSigner = signer
+			t.AckPosition = positions[k]
 		default:
 			continue
 		}
@@ -260,7 +273,8 @@ func (a *Analytics) enrich(ctx context.Context, f Feed) {
 			bounded, cancel := context.WithTimeout(ctx, 3500*time.Millisecond)
 			raw := m.result(bounded, fmt.Sprintf(`{"jsonrpc":"2.0","id":1,"method":"block_results","params":{"height":"%d"}}`, h))
 			cancel()
-			winners, ok := outcomeSigners(raw, h)
+			positions := map[legKey]int{}
+			winners, ok := indexedOutcomes(raw, h, positions)
 			if ok && job.repairAt != 0 {
 				seen := job.repairAt
 				if job.missingClock {
@@ -269,7 +283,7 @@ func (a *Analytics) enrich(ctx context.Context, f Feed) {
 				ok = seen > 0 && a.replay(f.Chain, h, seen, raw, job.missingClock)
 			}
 			if ok {
-				a.creditBlock(f.Chain, h, winners)
+				a.creditIndexed(f.Chain, h, winners, 0, positions)
 				attempts[h] = retry{until: time.Now().Add(12 * time.Hour)}
 			} else {
 				count := min(attempts[h].count+1, 5)
