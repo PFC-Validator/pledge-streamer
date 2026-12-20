@@ -9,25 +9,29 @@ import (
 	"io"
 	"log"
 	"net/http"
+	"net/url"
 	"os"
 	"path/filepath"
 	"regexp"
 	"sort"
 	"strconv"
+	"strings"
 	"sync"
 	"time"
 )
 
 type Feed struct {
-	Chain        string   `json:"chain"`
-	Name         string   `json:"name"`
-	Slug         string   `json:"slug,omitempty"`
-	Mode         string   `json:"mode"`
-	Observations string   `json:"observations"`
-	Races        []string `json:"races,omitempty"`
-	TLS          string   `json:"tls,omitempty"`
+	BridgeResults bool     `json:"bridge_results,omitempty"`
+	Chain         string   `json:"chain"`
+	Name          string   `json:"name"`
+	Slug          string   `json:"slug,omitempty"`
+	Mode          string   `json:"mode"`
+	Observations  string   `json:"observations"`
+	Races         []string `json:"races,omitempty"`
+	TLS           string   `json:"tls,omitempty"`
 }
 type feedHealth struct {
+	discoveryHealth
 	Chain     string `json:"chain"`
 	Name      string `json:"name"`
 	Slug      string `json:"slug"`
@@ -51,6 +55,8 @@ type portalState struct {
 	Dropped  int64
 }
 type Analytics struct {
+	adapters     map[string]*localDiscovery
+	discovery    discoveryState
 	routes       map[packetPath]bool
 	renderMu     sync.Mutex
 	cached       map[string]renderedReport
@@ -75,7 +81,7 @@ const packetLimit = 100000
 const retentionMS = int64(7 * 24 * 3600000)
 
 func NewAnalytics(feeds []Feed, file string) (*Analytics, error) {
-	a := &Analytics{file: file, feeds: append([]Feed(nil), feeds...), health: map[string]feedHealth{}, known: map[string]bool{}, clients: map[string]*http.Client{}, history: map[packetKey]savedObservation{}}
+	a := &Analytics{adapters: map[string]*localDiscovery{}, file: file, feeds: append([]Feed(nil), feeds...), health: map[string]feedHealth{}, known: map[string]bool{}, clients: map[string]*http.Client{}, history: map[packetKey]savedObservation{}}
 	if len(feeds) > 64 {
 		return nil, errors.New("too many readers")
 	}
@@ -90,7 +96,13 @@ func NewAnalytics(feeds []Feed, file string) (*Analytics, error) {
 		}
 		a.known[f.Chain] = true
 		slugs[f.Slug] = true
-		h := feedHealth{Chain: f.Chain, Name: f.Name, Slug: f.Slug, Mode: f.Mode, Status: "unsupported", RaceFeeds: len(f.Races)}
+		h := feedHealth{discoveryHealth: discoveryHealth{Status: "unsupported", Source: "observer"}, Chain: f.Chain, Name: f.Name, Slug: f.Slug, Mode: f.Mode, Status: "unsupported", RaceFeeds: len(f.Races)}
+		if f.BridgeResults {
+			u, e := url.Parse(f.Observations)
+			if e != nil || f.TLS == "" || u.Scheme != "https" || u.EscapedPath() != "/ibc/observations" || !strings.HasSuffix(f.Observations, "/ibc/observations") {
+				return nil, errors.New("discovery requires a dedicated mTLS bridge")
+			}
+		}
 		if f.Observations != "" {
 			for _, target := range append([]string{f.Observations}, f.Races...) {
 				if checkFeedOrigin(target, f.TLS) != nil {
@@ -103,6 +115,16 @@ func NewAnalytics(feeds []Feed, file string) (*Analytics, error) {
 			}
 			c.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
 			a.clients[f.Chain] = c
+			if f.BridgeResults {
+				origin := strings.TrimSuffix(f.Observations, "/ibc/observations")
+				d, err := newLocalDiscovery(f.Chain, origin, c)
+				if err != nil {
+					return nil, err
+				}
+				d.mesh = true
+				a.adapters[f.Chain] = d
+				h.discoveryHealth.Source = "bridge results"
+			}
 			h.Status = "unavailable"
 		}
 		a.health[f.Chain] = h
@@ -390,6 +412,23 @@ func (a *Analytics) poll(ctx context.Context, f Feed) {
 		ready++
 		a.mu.Unlock()
 	}
+	// Reuse the authenticated, validated snapshot and its local clocks. No
+	// external fallback and no extra calls for already scanned heights.
+	if adapter := a.adapters[f.Chain]; adapter != nil {
+		h.discoveryHealth.Status = h.Status
+		if h.Status == "fresh" {
+			bounded, cancel := context.WithTimeout(ctx, 3*time.Second)
+			adapter.read(bounded, s)
+			cancel()
+			batch := adapter.obs.Discovery(h.discoveryHealth.Height)
+			a.mu.Lock()
+			h.discoveryHealth.Status = a.ingestDiscovery(batch, &h, time.Now().UnixMilli())
+			if batch.Height == 0 {
+				h.discoveryHealth.Status = "unavailable"
+			}
+			a.mu.Unlock()
+		}
+	}
 	// Publish a completed poll together so readers never see partial results.
 	a.mu.Lock()
 	h.RaceReady = ready
@@ -473,6 +512,9 @@ func (a *Analytics) Run(ctx context.Context) {
 			defer workers.Done()
 			for ctx.Err() == nil {
 				a.poll(ctx, feed)
+				if !feed.BridgeResults {
+					a.pollDiscovery(ctx, feed)
+				}
 				select {
 				case <-time.After(4 * time.Second):
 				case <-ctx.Done():
@@ -483,12 +525,17 @@ func (a *Analytics) Run(ctx context.Context) {
 	}
 	tick := time.NewTicker(10 * time.Second)
 	defer tick.Stop()
+	discoveryTick := time.NewTicker(time.Minute)
+	defer discoveryTick.Stop()
 	for {
 		select {
 		case <-ctx.Done():
 			workers.Wait()
+			a.checkpointDiscovery()
 			a.checkpoint()
 			return
+		case <-discoveryTick.C:
+			a.checkpointDiscovery()
 		case <-tick.C:
 			a.checkpoint()
 		}

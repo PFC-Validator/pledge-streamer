@@ -179,3 +179,24 @@ func TestPortalMainnetProfile(t *testing.T) {
 		require.Len(t, chain.Routes, 3)
 	}
 }
+
+func TestBundledMarks(t *testing.T) {
+	h, err := portal(context.Background(), demoConfig(), true)
+	require.NoError(t, err)
+	for _, p := range []string{"/logos", "/logos/", "/logos/test.js", "/logos/foo/bar.png"} {
+		w := httptest.NewRecorder()
+		h.ServeHTTP(w, httptest.NewRequest("GET", p, nil))
+		require.Equal(t, 404, w.Code)
+	}
+	entries, err := assets.ReadDir("web/logos")
+	require.NoError(t, err)
+	require.NotEmpty(t, entries)
+	for _, e := range entries {
+		w := httptest.NewRecorder()
+		h.ServeHTTP(w, httptest.NewRequest("GET", "/logos/"+e.Name(), nil))
+		require.Equal(t, 200, w.Code)
+		require.Contains(t, w.Header().Get("Content-Type"), "image/")
+		require.Contains(t, w.Header().Get("Content-Security-Policy"), "sandbox")
+		require.Contains(t, w.Header().Get("Cache-Control"), "immutable")
+	}
+}

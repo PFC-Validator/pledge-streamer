@@ -172,6 +172,11 @@ func (s signerIndex) list() []*signerScore {
 }
 
 type pathScore struct {
+	Coverage        string `json:"coverage"`
+	SourcePort      string `json:"source_port"`
+	DestinationPort string `json:"destination_port"`
+	LastSeen        int64  `json:"last_seen_ms"`
+	PacketCount     int    `json:"packet_count"`
 	attribution
 	packetPath
 	rollup
@@ -186,6 +191,8 @@ type chainScore struct {
 	rollup
 }
 type analyticsReport struct {
+	Discovered         []*discoveredScore `json:"discovered"`
+	DiscoveryTruncated bool               `json:"discovery_truncated"`
 	attribution
 	Generated    int64          `json:"generated_ms"`
 	Window       int64          `json:"window_ms"`
@@ -212,11 +219,14 @@ func (a *Analytics) report(now, window int64, source, destination string) analyt
 	signers := signerIndex{}
 	a.mu.RLock()
 	report.Truncated = a.dropped >= begin && a.dropped > 0
-	report.StorageError = a.storageError
+	report.StorageError = a.storageError || a.discovery.storageError
 	for _, f := range a.feeds {
 		h := a.health[f.Chain]
 		if !a.demo && h.Status == "fresh" && now-h.Seen > 30000 {
 			h.Status = "stale"
+		}
+		if !a.demo && h.discoveryHealth.Status == "fresh" && now-h.discoveryHealth.Seen > 30000 {
+			h.discoveryHealth.Status = "stale"
 		}
 		report.Feeds = append(report.Feeds, h)
 		row := &chainScore{Chain: f.Chain, signers: signerIndex{}}
@@ -224,6 +234,7 @@ func (a *Analytics) report(now, window int64, source, destination string) analyt
 		chains[f.Chain] = row
 		report.Chains = append(report.Chains, row)
 	}
+	a.discovered(&report, begin, now, source, destination, chains, width)
 	for key := range a.routes {
 		if source != "" && key.Source != source || destination != "" && key.Destination != destination {
 			continue
@@ -262,6 +273,8 @@ func (a *Analytics) report(now, window int64, source, destination string) analyt
 			paths[p.packetPath] = path
 			report.Paths = append(report.Paths, path)
 		}
+		path.PacketCount++
+		path.LastSeen = max(path.LastSeen, p.latest())
 		// Count each operation at its own completion time, keeping earlier events
 		// as context across bucket or window boundaries. Never average percentiles.
 		record := func(at int64, chain string, add func(*stats)) {
@@ -308,6 +321,7 @@ func (a *Analytics) report(now, window int64, source, destination string) analyt
 		row.attribution.finalize()
 	}
 	for _, row := range report.Paths {
+		row.Coverage, row.SourcePort, row.DestinationPort = "full", "transfer", "transfer"
 		row.finish()
 		row.attribution.finalize()
 		row.Relayers = row.signers.list()
@@ -388,6 +402,11 @@ func (r analyticsReport) metrics() []byte {
 	var b bytes.Buffer
 	for _, f := range r.Feeds {
 		up := 0
+		fresh := 0
+		if f.discoveryHealth.Status == "fresh" {
+			fresh = 1
+		}
+		fmt.Fprintf(&b, "streamer_portal_discovery_fresh{chain=%q} %d\nstreamer_portal_discovery_height{chain=%q} %d\nstreamer_portal_discovery_gaps{chain=%q} %d\n", f.Chain, fresh, f.Chain, f.discoveryHealth.Height, f.Chain, f.discoveryHealth.Gaps)
 		if f.Status == "fresh" {
 			up = 1
 		}
