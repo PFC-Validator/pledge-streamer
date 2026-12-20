@@ -2,8 +2,6 @@ package gqlapi
 
 import (
 	"context"
-
-	"github.com/PFC-Validator/pledge-streamer/internal/tla"
 )
 
 // Keep the public Go models and live subscriptions independent of the archive
@@ -13,29 +11,6 @@ type schemaRoot struct{ *Root }
 type archiveQuery struct{ *QueryResolver }
 
 func (r *schemaRoot) Query() *archiveQuery { return &archiveQuery{r.Root.Query()} }
-
-type liquidity struct{ tla.View }
-
-func (q *archiveQuery) TlaLiquidity() *liquidity {
-	view := q.QueryResolver.TlaLiquidity()
-	if view == nil {
-		return nil
-	}
-	return &liquidity{*view}
-}
-
-func (v liquidity) ThenNow(ctx context.Context) (string, error) {
-	return v.View.ThenNow, chargeOutput(ctx, len(v.View.ThenNow))
-}
-func (v liquidity) Current(ctx context.Context) (*string, error) {
-	return textField(ctx, v.View.Current)
-}
-func (v liquidity) Earning(ctx context.Context) (*string, error) {
-	return textField(ctx, v.View.Earning)
-}
-func (v liquidity) Estimates(ctx context.Context) (*string, error) {
-	return textField(ctx, v.View.Estimates)
-}
 
 type blockResult struct{ Block }
 

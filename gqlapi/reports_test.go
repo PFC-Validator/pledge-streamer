@@ -49,7 +49,7 @@ func TestReportBounds(t *testing.T) {
 }
 
 func TestPostgresGraphQLReports(t *testing.T) {
-	db, id, lane := fixtureDB(t)
+	db, id, lane := fixtureLane(t, "phoenix-1", "phoenix-1")
 	ctx := t.Context()
 	// Exercise the production projection, across two UTC month partitions.
 	stamp := time.Date(2026, 11, 30, 23, 59, 59, 0, time.UTC)
@@ -60,14 +60,14 @@ func TestPostgresGraphQLReports(t *testing.T) {
 	event := func(from, to, amount string) string {
 		return fmt.Sprintf(`{"type":"transfer","attributes":[{"key":"sender","value":%q},{"key":"recipient","value":%q},{"key":"amount","value":%q}]}`, from, to, amount)
 	}
-	b1 := store.Block{Height: 1, Time: stamp, Hash: lane.AnchorHash, Header: json.RawMessage(`{"chain_id":"fixture"}`),
+	b1 := store.Block{Height: 1, Time: stamp, Hash: lane.AnchorHash, Header: json.RawMessage(`{"chain_id":"phoenix-1"}`),
 		Transactions: []store.Transaction{
 			{Raw: []byte("old"), Messages: []store.Message{msg("repeat")}},
 			{Raw: []byte("failed"), Code: 4, Messages: []store.Message{msg("failed")}},
 		},
 		Results: json.RawMessage(`{"txs_results":[{"code":0,"events":[` + event("alice", "bob", "9223372036854775808utest") + `]},
  {"code":4,"events":[` + event("alice", "bob", "777utest") + `]}]}`)}
-	b2 := store.Block{Height: 2, Time: stamp.Add(time.Second), Hash: strings.Repeat("b", 64), ParentHash: b1.Hash, Header: json.RawMessage(`{"chain_id":"fixture"}`),
+	b2 := store.Block{Height: 2, Time: stamp.Add(time.Second), Hash: strings.Repeat("b", 64), ParentHash: b1.Hash, Header: json.RawMessage(`{"chain_id":"phoenix-1"}`),
 		Transactions: []store.Transaction{
 			{Raw: []byte("new"), Messages: []store.Message{msg("repeat"), msg("terra1" + strings.Repeat("q", 38)), msg("another"),
 				{TypeURL: "/cosmwasm.wasm.v1.MsgMigrateContract", Sender: "ignored", ContractAddress: "app"}}},

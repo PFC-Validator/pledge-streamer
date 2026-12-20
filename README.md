@@ -78,7 +78,7 @@ The optional [IBC app](docs/ibc.md) tracks transfer sends, receipts, acknowledge
 
 ## Archive and query
 
-The archive commands support the `phoenix-1`, `pledge-1`, `pledge-2` and `pledge-3` lanes. Use a dedicated PostgreSQL database and identical chain, lane, incarnation and checkpoint settings across processes. The worker applies migrations. Start it with a writer role, then use a separate reader role for the API.
+The archive commands support the `phoenix-1`, `pledge-1`, `pledge-2`, `pledge-3` and `verona` lanes. For Verona mainnet, pass `--slug verona --chain-id xion-mainnet-1` to the reader, worker and API. Use a dedicated PostgreSQL database and identical chain, lane, incarnation and checkpoint settings across processes. The worker applies migrations. Start it with a writer role, then use a separate reader role for the API.
 
 ```sh
 DATABASE_URL="$WRITER_DSN" PLEDGE_READER_URL=http://127.0.0.1:8798 \
@@ -100,6 +100,8 @@ For read-only Phoenix access from an MCP client, see the [archive MCP guide](doc
 | 127.0.0.1:8799 | Archive worker health and metrics |
 | 127.0.0.1:8080 | Explorer REST |
 | 127.0.0.1:8787 | Trusted archive REST, historical GraphQL at `/graphql`, replay and [summary receipts](docs/summary-api.md) |
+
+See [user-defined GraphQL endpoints](docs/graphql-projects.md) for the Verona accounts example, schema preview, backfill and pagination. The archive selects chain-specific fields from the stored lane and chain ID.
 
 See [token metadata and named state views](docs/token-metadata.md) for optional pinned application queries and the loopback GraphQL listener.
 

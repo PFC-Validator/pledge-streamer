@@ -24,9 +24,13 @@ const reportFields = `
  transferTotals(address: String!, direction: String!, counterparty: String, denom: String,
    from: String, until: String, minHeight: Int, maxHeight: Int,
    groupBy: String, limit: Int, after: String): TransferTotalPage!
- """Count senders by UTC month of first successful direct execution in retained history. The RFC3339 [from, until) window filters first calls. Use senderKind terra20 for short Terra addresses."""
- contractCohorts(contract: String!, from: String, until: String, maxHeight: Int,
-   senderKind: String): ContractCohorts!
+`
+
+const cohortField = `
+extend type Query {
+ """Count senders by UTC month of first successful direct execution in retained history. The RFC3339 [from, until) window filters first calls."""
+ contractCohorts(contract: String!, from: String, until: String, maxHeight: Int): ContractCohorts!
+}
 `
 
 const reportTypes = `
@@ -337,10 +341,14 @@ func (r *QueryResolver) ContractCohorts(ctx context.Context, a cohortsArgs) (*Co
 		f.add("m.height<=" + f.bind(*a.MaxHeight))
 	}
 	if a.SenderKind != nil {
-		if *a.SenderKind != "terra20" {
-			return nil, errors.New("senderKind must be terra20 or omitted")
+		if r.module.senderPredicate == nil {
+			return nil, errors.New("senderKind is unavailable for this chain")
 		}
-		f.add("m.sender ~ '^terra1[023456789acdefghjklmnpqrstuvwxyz]{38}$'")
+		predicate, err := r.module.senderPredicate(*a.SenderKind)
+		if err != nil {
+			return nil, err
+		}
+		f.add(predicate)
 	}
 	if !end.IsZero() {
 		f.add("b.block_time<" + f.bind(end))
