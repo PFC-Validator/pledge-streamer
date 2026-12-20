@@ -118,7 +118,7 @@ type groupScore struct {
 	participants
 }
 type softwarePath struct {
-	packetPath
+	discoveredPath
 	credits
 }
 type memoExample struct {
@@ -134,7 +134,7 @@ type softwareScore struct {
 	examples    map[memoExample]int
 	participants
 	Paths  []*softwarePath `json:"paths"`
-	byPath map[packetPath]*softwarePath
+	byPath map[discoveredPath]*softwarePath
 }
 type attribution struct {
 	Operators  []*operatorScore `json:"operators"`
@@ -147,6 +147,9 @@ type attribution struct {
 }
 
 func (a *attribution) credit(path packetPath, w walletID, k groupKey, name string, generic, ack bool, value *int64) {
+	a.creditRoute(discoveredPath{packetPath: path}, w, k, name, generic, ack, value)
+}
+func (a *attribution) creditRoute(path discoveredPath, w walletID, k groupKey, name string, generic, ack bool, value *int64) {
 	if a.byGroup == nil {
 		a.byGroup = map[groupKey]*groupScore{}
 		a.bySoftware = map[string]*softwareScore{}
@@ -162,13 +165,13 @@ func (a *attribution) credit(path packetPath, w walletID, k groupKey, name strin
 	group.add(w, ack, value)
 	sw := a.bySoftware[name]
 	if sw == nil {
-		sw = &softwareScore{Software: name, byPath: map[packetPath]*softwarePath{}}
+		sw = &softwareScore{Software: name, byPath: map[discoveredPath]*softwarePath{}}
 		a.bySoftware[name] = sw
 	}
 	sw.add(w, ack, value)
 	row := sw.byPath[path]
 	if row == nil {
-		row = &softwarePath{packetPath: path}
+		row = &softwarePath{discoveredPath: path}
 		sw.byPath[path] = row
 	}
 	row.add(ack, value)

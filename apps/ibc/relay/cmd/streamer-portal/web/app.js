@@ -64,7 +64,7 @@ const pair = (p) =>
   `<span class="pair">${coin(p.source)} <span class="dim">→</span> ${coin(p.destination)}</span>`
 const short = (s) => (!s ? '—' : esc(s.length > 23 ? s.slice(0, 10) + '…' + s.slice(-7) : s))
 const href = (p) =>
-  p.observed_on
+  p.observed_on || (p.source_port && !p.coverage)
     ? '#observed/' + routeID(p)
     : '#path/' + [p.source, p.destination, p.source_channel].map(encodeURIComponent).join('/')
 const step = (l, r) => `<div class="step"><div class="muted">${l}</div><div>${r}</div></div>`
@@ -257,7 +257,7 @@ function readerInfo() {
         .map((f) =>
           step(
             coin(f.chain) +
-              `<small>${esc(f.slug)} · ${esc(f.mode)}<br>${fmt(f.race_ready)} / ${fmt(f.race_feeds)} race feeds<br>Route discovery${f.discovery_source ? ' · ' + esc(f.discovery_source) : ''}<br>${esc(f.discovery_status || 'unsupported')} · ${fmt(f.discovery_gaps || 0)} gaps<br>${fmt(f.discovery_rejected || 0)} rejected · ${fmt(f.discovery_evicted || 0)} evicted</small>`,
+              `<small>${esc(f.slug)} · ${esc(f.mode)}<br>${fmt(f.race_ready)} / ${fmt(f.race_feeds)} race feeds<br>Route discovery${f.discovery_source ? ' · ' + esc(f.discovery_source) : ''}<br>${esc(f.discovery_status || 'unsupported')} · ${fmt(f.discovery_gaps || 0)} gaps<br>${fmt(f.discovery_rejected || 0)} rejected · ${fmt(f.discovery_evicted || 0)} evicted<br>${fmt(f.discovery_repair_pending || 0)} blocks pending replay<br>${fmt(d.chains.find((row) => row.chain === f.chain)?.legs_without_height || 0)} legacy legs without height</small>`,
             `<span class="${f.status === 'fresh' ? 'mint' : 'gold'}">${esc(f.status)}</span><br><small>${f.height ? 'Block ' + fmt(f.height) : 'No block'} · ${f.seen_ms ? clock(f.seen_ms, true) : 'Unseen'}<br>${f.gaps} gaps · ${f.rejected} rejected · ${f.evicted} evicted</small>`,
           ),
         )
@@ -273,7 +273,7 @@ function method() {
  <div><h3 class="gold">Round trip</h3><p>Send to acknowledgement on A for the same packet. Counted on A. The trend column shows round trips.</p></div>
  <p>Each leg counts when observed. Older winners recovered from retained race records count at estimated commit times. These estimates never contribute to latency samples. Only matched timestamps in order contribute to latency. A dash means no timed sample. P50 is the median and P95 is the 95th percentile. Each summary pools individual samples across the selected window.</p>
  <p>Operator rankings use exact chain and wallet matches from SmartStake and operator configuration. Active estimates group registered wallets first, then unlisted wallets with a single distinctive shared memo. Missing or generic memos and conflicting labels leave wallets separate. The memo leaderboard shows every label, so one wallet can appear in several rows. Software is inferred from memo text. Chain icons mark where wallets using each label signed receive or acknowledgement messages.</p>
- <p>Route arrows follow the send. The chain diagram counts distinct packets observed in each direction. Dots show direction. Dashed circles on the overview count partial routes per reader. Full coverage means both ends have readers. Reader status shows current freshness. Discovery adds observed routes to maps and route tables. Chain charts include discovered routes. Overview latency, packet explorer and relayer rankings cover configured routes. Open a chain or route for timed sample counts. Signers appear only when Streamer can attribute a leg.</p></div>`,
+ <p>Route arrows follow the send. The chain diagram counts distinct packets observed in each direction. Dots show direction. Dashed circles on the overview count partial routes per reader. Full coverage means both ends have readers. Reader status shows current freshness. Discovery adds observed routes to maps and route tables. Chain charts include discovered routes. The leaderboard includes all observed routes. Successful IBC messages identify wallets by packet coordinates and message index, even on partial routes. Software remains unknown without memo evidence. Overview latency and the packet explorer cover configured routes. Open a chain or route for timed sample counts. Signers appear only when Streamer can attribute a leg.</p></div>`,
   )
 }
 function status() {
@@ -285,7 +285,7 @@ function status() {
     issues.push(
       stale.map((f) => name(f.chain) + ' · ' + esc(f.status)).join(' / ') + '. Coverage is partial.',
     )
-  if (d.truncated || d.feeds.some((f) => f.gaps || f.rejected || f.evicted))
+  if (d.truncated || d.feeds.some((f) => f.gaps || f.rejected))
     issues.push('History has gaps or excluded observations.')
   if (d.discovery_truncated || d.feeds.some((f) => f.discovery_gaps || f.discovery_rejected))
     issues.push('Route discovery has gaps.')
@@ -299,7 +299,7 @@ function status() {
         '.',
     )
   if (d.storage_error) issues.push('History could not be saved.')
-  if (d.feeds.some((f) => f.race_ready < f.race_feeds)) issues.push('Signer coverage is partial.')
+  if (d.feeds.some((f) => f.race_ready < f.race_feeds)) issues.push('Some race feeds are unavailable.')
   $('#notice').innerHTML = issues.length
     ? `<div class="notice">${issues.join(' ')} <button class="link" data-action="feeds">Reader status</button></div>`
     : ''
@@ -378,7 +378,7 @@ function render(quiet = false) {
       (kind === 'observed'
         ? observedPanel(r, name, step, (id) =>
             offline ? 'offline' : feed(id)?.discovery_status || 'unsupported',
-          )
+          ) + softwarePanel(r, name) + leaderboard()
         : `<div class="hero">${chart(r, false)}${kind === 'chain' ? chainPanel(a, paths) : summary(r)}</div>` +
           (kind === 'chain' ? chainStats(r) : '') +
           (kind === 'chain' ? board('paths', paths, 'Route dashboard') : '') +

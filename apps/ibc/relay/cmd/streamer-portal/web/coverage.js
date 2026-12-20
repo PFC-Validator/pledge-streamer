@@ -69,7 +69,7 @@ export function observedPanel(p, name, step, status) {
     <div class="endpoint-pair">${endpoint('source')}${endpoint('destination')}</div>
     ${step('Packets seen', fmt(p.packet_count))}${step('Last observation', p.last_seen_ms ? clock(p.last_seen_ms, true) : '—')}
     <p>Events observed on ${p.observed_on.map(name).join(' and ')}. ${partial(p) ? 'A dash marks events outside reader coverage. Timing requires both matching observations.' : 'Both ends have readers. Counts include only observed events.'}</p>
-    <p>Route discovery collects counts and timing. Signing wallets and packet recovery are available only for configured routes.</p><small>${attribution}</small>
+    <p>Wallets are credited on the side that executed each receive or acknowledgement. Packet recovery requires a configured route.</p><small>${attribution}</small>
     </section><section class="panel box"><h2>Packet observations</h2>${step('Sent', fmt(countAt(p, 'sent')))}${legs.map(leg).join('')}${step('Timeouts', fmt(countAt(p, 'timeouts')))}</section></div>`
 }
 
@@ -81,6 +81,7 @@ export function routeList(rows, state, { metric, buttons, href, name, pair, togg
   const units = { p50_ms: 'P50', p95_ms: 'P95', mean_ms: 'Avg' }[metric]
   const headings = {
     packet_count: 'Packets',
+    active_relayers: 'Relayers',
     sent: 'Sends',
     receive: 'Receives',
     ack: 'Acks',
@@ -90,7 +91,7 @@ export function routeList(rows, state, { metric, buttons, href, name, pair, togg
     last_seen_ms: 'Last event',
   }
   const value = (p, k) =>
-    k.endsWith('.time') ? p[k.split('.')[0]][metric] : k === 'last_seen_ms' ? p[k] || null : countAt(p, k)
+    k === 'active_relayers' ? p.active_relayers || null : k.endsWith('.time') ? p[k.split('.')[0]][metric] : k === 'last_seen_ms' ? p[k] || null : countAt(p, k)
   const sorted = rows
     .filter((p) => matches(p, filter, search, name))
     .sort((a, b) => {
@@ -104,6 +105,7 @@ export function routeList(rows, state, { metric, buttons, href, name, pair, togg
   const pct = Math.max(1, ...sorted.map((p) => p.packet_count || 0))
   function cell(p, k) {
     const n = value(p, k)
+    if (k === 'active_relayers' && n == null) return '—'
     if (k === 'last_seen_ms') return n ? clock(n, true) : '—'
     if (k.endsWith('.time')) return dur(n)
     if (k === 'packet_count')

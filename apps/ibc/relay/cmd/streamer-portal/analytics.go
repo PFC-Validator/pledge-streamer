@@ -184,6 +184,7 @@ type pathScore struct {
 	signers  signerIndex
 }
 type chainScore struct {
+	MissingHeight int `json:"legs_without_height"`
 	attribution
 	Relayers []*signerScore `json:"relayers"`
 	signers  signerIndex
@@ -228,13 +229,17 @@ func (a *Analytics) report(now, window int64, source, destination string) analyt
 		if !a.demo && h.discoveryHealth.Status == "fresh" && now-h.discoveryHealth.Seen > 30000 {
 			h.discoveryHealth.Status = "stale"
 		}
+		h.RepairPending = len(a.discovery.repairs[f.Chain])
+		if h.RepairPending > 0 {
+			report.DiscoveryTruncated = true
+		}
 		report.Feeds = append(report.Feeds, h)
 		row := &chainScore{Chain: f.Chain, signers: signerIndex{}}
 		row.init(begin, width)
 		chains[f.Chain] = row
 		report.Chains = append(report.Chains, row)
 	}
-	a.discovered(&report, begin, now, source, destination, chains, width)
+	a.discovered(&report, begin, now, source, destination, chains, width, signers)
 	for key := range a.routes {
 		if source != "" && key.Source != source || destination != "" && key.Destination != destination {
 			continue
@@ -303,12 +308,7 @@ func (a *Analytics) report(now, window int64, source, destination string) analyt
 			signers.add(chain, signer, ack, value)
 			path.signers.add(chain, signer, ack, value)
 			chains[chain].signers.add(chain, signer, ack, value)
-			key, software, generic := classifyMemo(chain, signer, memo)
-			for _, board := range []*attribution{&report.attribution, &path.attribution, &chains[chain].attribution} {
-				board.creditOperator(a.owners, walletID{chain, signer}, ack, value)
-				board.credit(p.packetPath, walletID{chain, signer}, key, software, generic, ack, value)
-				board.bySoftware[software].observeMemo(memo, sample, chain)
-			}
+			a.creditLeg(discoveredPath{packetPath: p.packetPath}, chain, signer, memo, sample, ack, value, &report.attribution, &path.attribution, &chains[chain].attribution)
 		}
 		credit(p.Recv, p.Destination, p.RecvSigner, p.RecvMemo, p.RecvSample, false, p.Receive)
 		credit(p.Acknowledged, p.Source, p.AckSigner, p.AckMemo, p.AckSample, true, p.Ack)
@@ -394,7 +394,7 @@ func (a *Analytics) render(path string, hours int64, src, dst string) []byte {
 	} else {
 		data, _ = json.Marshal(report)
 	}
-	if len(data) < 2<<20 {
+	if len(data) < 6<<20 {
 		a.cached[key] = renderedReport{now.Add(3 * time.Second), data}
 	}
 	return data
@@ -426,10 +426,25 @@ func (r analyticsReport) metrics() []byte {
 		}
 	}
 	for _, c := range r.Chains {
+		var recv, ack int
+		for _, row := range c.Relayers {
+			recv += row.Receive.Count
+			ack += row.Ack.Count
+		}
+		fmt.Fprintf(&b, "streamer_portal_identified_legs{chain=%q,leg=\"receive\"} %d\nstreamer_portal_identified_legs{chain=%q,leg=\"ack\"} %d\n", c.Chain, recv, c.Chain, ack)
 		export(fmt.Sprintf("chain=%q,scope=\"chain\"", c.Chain), c.stats)
 	}
 	for _, p := range r.Paths {
 		export(fmt.Sprintf("source=%q,destination=%q,source_channel=%q,destination_channel=%q,scope=\"path\"", p.Source, p.Destination, p.SourceChannel, p.DestinationChannel), p.stats)
 	}
 	return b.Bytes()
+}
+
+func (a *Analytics) creditLeg(path discoveredPath, chain, signer, memo, sample string, ack bool, value *int64, boards ...*attribution) {
+	key, software, generic := classifyMemo(chain, signer, memo)
+	for _, board := range boards {
+		board.creditOperator(a.owners, walletID{chain, signer}, ack, value)
+		board.creditRoute(path, walletID{chain, signer}, key, software, generic, ack, value)
+		board.bySoftware[software].observeMemo(memo, sample, chain)
+	}
 }

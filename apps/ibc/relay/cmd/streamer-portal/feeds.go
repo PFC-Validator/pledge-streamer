@@ -353,6 +353,11 @@ func (a *Analytics) ingest(s ibc.Snapshot, h *feedHealth, now int64) string {
 	}
 	for _, ev := range s.Events {
 		if !a.known[ev.Src.Chain] || !a.known[ev.Dst.Chain] {
+			// A remote end can be unmonitored. Its local event still has to be
+			// part of this reader's validated clock.
+			if ev.Seen <= 0 || heights[ev.Height] != ev.Seen {
+				return "invalid"
+			}
 			continue
 		}
 		local := ev.Src.Chain
@@ -367,13 +372,25 @@ func (a *Analytics) ingest(s ibc.Snapshot, h *feedHealth, now int64) string {
 			return "invalid"
 		}
 	}
+	if a.discovery.clocks != nil {
+		if a.discovery.clocks[s.Chain] == nil {
+			a.restoreHeights(s)
+		}
+		a.discovery.clocks[s.Chain] = s.Blocks
+	}
 	h.Seen = prev.Seen
 	h.Height = prev.Height
 	h.Gaps = s.Gaps
 	h.Rejected = s.Rejected
 	h.Evicted = s.Evicted
 	for _, ev := range s.Events {
-		if ev.Seen > now-retentionMS && a.valid(keyOf(ev.Src, ev.Dst, ev.Sequence)) {
+		if ev.Seen <= now-retentionMS {
+			continue
+		}
+		k := keyOf(ev.Src, ev.Dst, ev.Sequence)
+		if a.discovery.packets != nil && len(a.routes) > 0 && !a.routes[k.packetPath] {
+			a.pairedEvent(s.Chain, ev)
+		} else if a.valid(k) {
 			a.record(ev, "")
 		}
 	}
@@ -508,6 +525,10 @@ func (a *Analytics) Run(ctx context.Context) {
 		if feed.Observations == "" {
 			continue
 		}
+		if feed.TLS != "" && strings.HasSuffix(feed.Observations, "/ibc/observations") {
+			workers.Add(1)
+			go func() { defer workers.Done(); a.enrich(ctx, feed) }()
+		}
 		workers.Add(1)
 		go func() {
 			defer workers.Done()
@@ -526,7 +547,7 @@ func (a *Analytics) Run(ctx context.Context) {
 	}
 	tick := time.NewTicker(10 * time.Second)
 	defer tick.Stop()
-	discoveryTick := time.NewTicker(time.Minute)
+	discoveryTick := time.NewTicker(30 * time.Second)
 	defer discoveryTick.Stop()
 	for {
 		select {
