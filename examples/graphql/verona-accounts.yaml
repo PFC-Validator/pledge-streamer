@@ -1,0 +1,32 @@
+apiVersion: pledge/v1
+name: accounts
+version: 1
+source:
+  slug: verona
+  chainId: xion-mainnet-1
+  incarnation: 1
+  fromHeight: 27234900
+collections:
+  - name: accountRegistrations
+    type: AccountRegistration
+    input: transactionEvents
+    where:
+      success: true
+      eventType: abstractaccount.v1.EventAccountRegistered
+    fields:
+      address: {attribute: contract_addr, type: String, required: true}
+      creator: {attribute: creator, type: String}
+      codeId: {attribute: code_id, type: String}
+    filters: [address, creator]
+    maxPageSize: 100
+  - name: feeGrantsUsed
+    type: FeeGrantUse
+    input: transactionEvents
+    where:
+      success: true
+      eventType: use_feegrant
+    fields:
+      sponsor: {attribute: granter, type: String}
+      beneficiary: {attribute: grantee, type: String}
+    filters: [sponsor, beneficiary]
+    maxPageSize: 50

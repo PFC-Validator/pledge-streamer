@@ -81,6 +81,9 @@ func testDB(t *testing.T) (*pgxpool.Pool, int64) {
 	return db.Pool(), id
 }
 func fixtureDB(t *testing.T) (*store.Store, int64, store.Lane) {
+	return fixtureLane(t, "fixture", "fixture")
+}
+func fixtureDSN(t *testing.T) string {
 	t.Helper()
 	dsn := os.Getenv("PLEDGE_TEST_DATABASE_URL")
 	if dsn == "" {
@@ -105,7 +108,13 @@ func fixtureDB(t *testing.T) (*store.Store, int64, store.Lane) {
 	params := u.Query()
 	params.Set("search_path", schema)
 	u.RawQuery = params.Encode()
-	db, err := store.Open(ctx, u.String())
+	return u.String()
+}
+
+func fixtureLane(t *testing.T, slug, chain string) (*store.Store, int64, store.Lane) {
+	t.Helper()
+	ctx := t.Context()
+	db, err := store.Open(ctx, fixtureDSN(t))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -114,7 +123,7 @@ func fixtureDB(t *testing.T) (*store.Store, int64, store.Lane) {
 		t.Fatal(err)
 	}
 	anchor := strings.Repeat("a", 64)
-	lane := store.Lane{Slug: "fixture", Incarnation: 1, ChainID: "fixture", AnchorHeight: 1, AnchorHash: anchor}
+	lane := store.Lane{Slug: slug, Incarnation: 1, ChainID: chain, AnchorHeight: 1, AnchorHash: anchor}
 	id, err := db.EnsureLane(ctx, lane)
 	if err != nil {
 		t.Fatal(err)

@@ -13,6 +13,10 @@ func TestArchiveIdentity(t *testing.T) {
 		slug string
 	}{
 		{"", false, ""},
+		{"--slug=verona --chain-id=xion-mainnet-1 --anchor-height=27232700 --anchor-hash=" + strings.Repeat("AB", 32), true, "verona"},
+		{"--slug=verona --chain-id=xion-testnet-2 --anchor-height=5 --anchor-hash=" + strings.Repeat("AB", 32), false, ""},
+		{"--slug=verona --chain-id=phoenix-1 --anchor-height=5 --anchor-hash=" + strings.Repeat("AB", 32), false, ""},
+		{"--slug=phoenix-1 --chain-id=xion-mainnet-1 --anchor-height=5 --anchor-hash=" + strings.Repeat("AB", 32), false, ""},
 		{"--slug=phoenix-1", false, ""},
 		{"--slug=phoenix-1 --anchor-height=5 --anchor-hash=" + strings.Repeat("AB", 32), true, "phoenix-1"},
 		{"--slug=pledge-1 --chain-id=pledgeway-rehearsal-1 --anchor-height=5 --anchor-hash=" + strings.Repeat("AB", 32), true, "pledge-1"},

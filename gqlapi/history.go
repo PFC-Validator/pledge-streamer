@@ -204,7 +204,7 @@ func (r *QueryResolver) lookupTx(ctx context.Context, a TransactionArgs, hash []
 	if want("rawTx") {
 		raw = "t.raw_tx"
 	}
-	if want("result") {
+	if want("result") || want("veronaEvents") {
 		result = "(b.block_results->'txs_results'->t.tx_index)::text"
 	}
 	if want("messages") {

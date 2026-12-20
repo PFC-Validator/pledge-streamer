@@ -7,19 +7,16 @@ import (
 	"sync"
 
 	"github.com/PFC-Validator/pledge-streamer/appviews"
-	"github.com/PFC-Validator/pledge-streamer/internal/tla"
+	"github.com/PFC-Validator/pledge-streamer/gqlapi/terra"
 	"github.com/PFC-Validator/pledge-streamer/internal/tokenmeta"
 
 	graphql "github.com/graph-gophers/graphql-go"
 	"github.com/jackc/pgx/v5/pgxpool"
 )
 
-const querySDL = `
+const queryStart = `
 type Query {
 ` + archiveFields + reportFields + governanceFields + historyFields + tokenFields + viewFields + `
- tlaLiquidity: TLALiquidity
- tlaLiquidityShadow(height: Int): String
- tlaRewards(height: Int): TLARewards
  block(height: Int): Block
  blocks(limit: Int, before: Int): [Block!]!
  transaction(hash: String!): Transaction
@@ -39,8 +36,6 @@ type Subscription {
 }
 `
 const objectSDL = `
-type TLARewards { height: Int!, asOf: String!, lunaUSD: String, theoreticalWeeklyLuna: String, theoreticalWeeklyUSD: String, observedWeeklyLuna: String, observedWeeklyUSD: String, claimedLuna: String, afterHeight: Int, throughHeight: Int, after: String, through: String, intervals: Int! }
-type TLALiquidity { thenNow: String!, current: String, earning: String, source: String!, asOf: String!, builtAt: String!, coverage: String!, digest: String!, gaps: [String!]!, estimates: String }
 type Block { height: Int!, hash: String!, time: String!, proposer: String!, txCount: Int!, header: String, lastCommit: String, blockResults: String, txs: [String!] }
 type Transaction { height: Int!, index: Int!, hash: String!, code: String!, gasWanted: String!, gasUsed: String!, blockTime: String, memo: String, rawTx: String, result: String, messages: [Message!], roles: [String!], cursor: String }
 type Message { index: Int!, typeUrl: String!, sender: String, contractAddress: String, body: String }
@@ -50,7 +45,39 @@ type ContractEvent { height: Int!, txHash: String!, txIndex: Int!, eventIndex: I
 type MempoolArrival { height: Int!, hash: String!, sequence: String!, receivedAt: String!, txBase64: String!, tentative: Boolean!, dropped: String! }
 `
 
+const querySDL = queryStart + cohortField
+
+// Schema describes the shared live fields. Archive-specific fields are added at startup.
 const Schema = "schema { query: Query subscription: Subscription }\n" + querySDL + subscriptionSDL + objectSDL
+
+// Use the persisted archive identity for both embedded and historical APIs.
+// A chain ID alone is insufficient for rehearsal lanes.
+type chainModule struct {
+	extension       string
+	cohorts         string
+	configure       func(*Root, Options)
+	attributes      map[string]string
+	senderPredicate func(string) (string, error)
+}
+
+func moduleFor(slug, chain string) chainModule {
+	switch {
+	case slug == "phoenix-1" && chain == "phoenix-1":
+		return terraModule
+	case slug == "verona" && chain == "xion-mainnet-1":
+		return veronaModule
+	default:
+		return chainModule{cohorts: cohortField}
+	}
+}
+
+func (r *Root) schema(live bool) (*graphql.Schema, error) {
+	sdl := "schema { query: Query }\n"
+	if live {
+		sdl = "schema { query: Query subscription: Subscription }\n" + subscriptionSDL
+	}
+	return graphql.ParseSchema(sdl+queryStart+r.module.cohorts+objectSDL+r.module.extension, &schemaRoot{r}, limits()...)
+}
 
 // The standalone archive service has no commit observer or mempool. Its
 // introspection schema omits subscriptions rather than leaving them idle.
@@ -85,16 +112,25 @@ func configured(ctx context.Context, db *pgxpool.Pool, id int64, opts Options) (
 	if err != nil {
 		return nil, err
 	}
+	// Database-free callers use the original Phoenix snapshot/test schema.
+	slug, chain := "phoenix-1", "phoenix-1"
+	if db != nil {
+		if err := db.QueryRow(ctx, "SELECT l.slug,i.chain_id FROM incarnations i CROSS JOIN lane_details l WHERE i.id=$1 AND l.singleton", id).Scan(&slug, &chain); err != nil {
+			return nil, errors.New("cannot determine GraphQL archive identity")
+		}
+	}
 	var cache *appviews.Cache
 	if plan != nil {
-		var matches bool
-		err = db.QueryRow(ctx, "SELECT EXISTS(SELECT FROM incarnations i CROSS JOIN lane_details l WHERE i.id=$1 AND i.chain_id=$2 AND l.slug=$3)", id, plan.ChainID, plan.Slug).Scan(&matches)
-		if err != nil || !matches {
+		if db == nil || plan.Slug != slug || plan.ChainID != chain {
 			return nil, errors.New("state view archive identity mismatch")
 		}
 		cache = &appviews.Cache{Plan: plan}
 	}
-	return &Root{views: cache, db: db, id: id, tla: &tla.Cache{Path: opts.TLASnapshot}, shadow: opts.TLAShadow, tokens: tokens}, nil
+	r := &Root{module: moduleFor(slug, chain), views: cache, db: db, id: id, tokens: tokens}
+	if r.module.configure != nil {
+		r.module.configure(r, opts)
+	}
+	return r, nil
 }
 
 func HistoricalWithOptions(ctx context.Context, db *pgxpool.Pool, id int64, opts Options) (*graphql.Schema, error) {
@@ -102,7 +138,7 @@ func HistoricalWithOptions(ctx context.Context, db *pgxpool.Pool, id int64, opts
 	if err != nil {
 		return nil, err
 	}
-	return graphql.ParseSchema("schema { query: Query }\n"+querySDL+objectSDL, &schemaRoot{root}, limits()...)
+	return root.schema(false)
 }
 
 func limits() []graphql.SchemaOpt {
@@ -188,13 +224,11 @@ func (s *stream[T]) publish(x *T) {
 }
 func (s *stream[T]) active() bool { s.mu.Lock(); defer s.mu.Unlock(); return len(s.subs) > 0 }
 
-func (r *QueryResolver) TlaLiquidity() *tla.View { return r.tla.Load() }
-
 type Root struct {
-	views    *appviews.Cache
-	tokens   map[tokenmeta.Key]*tokenResult
-	shadow   bool
-	tla      *tla.Cache
+	views  *appviews.Cache
+	tokens map[tokenmeta.Key]*tokenResult
+	module chainModule
+	*terra.Module
 	db       *pgxpool.Pool
 	id       int64
 	blocks   stream[Block]
@@ -217,7 +251,7 @@ func NewWithOptions(ctx context.Context, db *pgxpool.Pool, id int64, opts Option
 	if err != nil {
 		return nil, nil, err
 	}
-	schema, err := graphql.ParseSchema(Schema, &schemaRoot{r}, limits()...)
+	schema, err := r.schema(true)
 	return r, schema, err
 }
 func (r *SubscriptionResolver) Blocks(ctx context.Context) (<-chan *Block, error) {
