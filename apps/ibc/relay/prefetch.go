@@ -3,8 +3,10 @@ package relay
 import (
 	"context"
 	"encoding/json"
+	"maps"
 	"net/http"
 	"strconv"
+	"sync"
 	"time"
 
 	"github.com/PFC-Validator/pledge-streamer/apps/ibc"
@@ -14,6 +16,8 @@ import (
 	channel "github.com/cosmos/ibc-go/v8/modules/core/04-channel/types"
 	host "github.com/cosmos/ibc-go/v8/modules/core/24-host"
 )
+
+const pathRefreshInterval = 10
 
 // pendingReads is speculative. No result or proof may enter recentReads
 // until checked against the independently authenticated H+1 header.
@@ -60,25 +64,55 @@ func (o *onlyReader) prefetch(ctx context.Context, idx int, h int64) {
 		return
 	}
 	o.pending = p
-	o.mu.Unlock()
-	if len(p.hints) == 0 {
-		return
+	var paths []string
+	if o.status.ProofHeight > 0 && h-o.status.ProofHeight == pathRefreshInterval {
+		paths = o.pathKeys
 	}
-	queries := map[string]*core.ResultABCIQuery{}
+	o.mu.Unlock()
+	// Give packet proofs priority. A slow metadata refresh must not hold up a packet.
+	keys := make([]string, 0, len(p.hints))
 	for _, q := range p.hints {
-		key := host.PacketCommitmentKey(q.SourcePort, q.SourceChannel, q.Sequence)
-		v, err := n.ABCIQueryWithOptions(ctx, "/store/ibc/key", key, rpc.ABCIQueryOptions{Height: h, Prove: true})
-		if err == nil && v != nil && v.Response.Size() <= 128<<10 {
-			queries[string(key)] = v
+		keys = append(keys, string(host.PacketCommitmentKey(q.SourcePort, q.SourceChannel, q.Sequence)))
+	}
+	for _, batch := range [][]string{keys, paths} {
+		if len(batch) == 0 || ctx.Err() != nil {
+			continue
 		}
-	}
-	ready := *p
-	ready.queries = queries
-	o.mu.Lock()
-	if o.pending == p {
+		ready := *p
+		ready.queries = prefetchQueries(ctx, n, h, batch)
+		maps.Copy(ready.queries, p.queries)
+		o.mu.Lock()
+		if o.pending != p || o.status.Height != h {
+			o.mu.Unlock()
+			return
+		}
 		o.pending = &ready
+		p = &ready
+		o.mu.Unlock()
 	}
-	o.mu.Unlock()
+}
+
+// At most two concurrent calls, all under the existing per-height deadline.
+// A missing, stale or invalid proof falls back to the normal authenticated read.
+func prefetchQueries(ctx context.Context, n Source, h int64, keys []string) map[string]*core.ResultABCIQuery {
+	var mu sync.Mutex
+	var wg sync.WaitGroup
+	out := make(map[string]*core.ResultABCIQuery)
+	for start := 0; start < min(2, len(keys)); start++ {
+		wg.Go(func() {
+			for i := start; i < len(keys) && ctx.Err() == nil; i += 2 {
+				key := keys[i]
+				v, err := n.ABCIQueryWithOptions(ctx, "/store/ibc/key", []byte(key), rpc.ABCIQueryOptions{Height: h, Prove: true})
+				if err == nil && v != nil && v.Response.Size() <= 128<<10 {
+					mu.Lock()
+					out[key] = v
+					mu.Unlock()
+				}
+			}
+		})
+	}
+	wg.Wait()
+	return out
 }
 func (o *onlyReader) prefetched(index int, height int64) *pendingReads {
 	o.mu.RLock()
