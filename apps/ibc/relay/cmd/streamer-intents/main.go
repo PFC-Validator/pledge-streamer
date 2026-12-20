@@ -27,6 +27,8 @@ type config struct {
 	Peers                           map[string]string // exact DNS SAN and service per network
 }
 type monitor struct {
+	sent [256]sentPacket // owned by the block reader
+	next int
 	config
 	b      book
 	rpc    *cmthttp.HTTP
