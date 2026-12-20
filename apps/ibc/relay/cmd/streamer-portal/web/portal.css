@@ -1457,3 +1457,13 @@ h1 {
     white-space: nowrap;
   }
 }
+
+.software .scope-note {
+  font-size: .875rem;
+  line-height: 1.5;
+  margin: .3rem 1.5rem .8rem;
+  color: var(--gray);
+}
+.software .scope-note b { color: var(--white); }
+
+.software .observed-share { display:block; margin-top: .25rem; color:var(--gray); }

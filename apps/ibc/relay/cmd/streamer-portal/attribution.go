@@ -137,6 +137,8 @@ type softwareScore struct {
 	byPath map[packetPath]*softwarePath
 }
 type attribution struct {
+	Operators  []*operatorScore `json:"operators"`
+	byOwner    map[string]*operatorScore
 	Active     int              `json:"active_relayers"`
 	Groups     []*groupScore    `json:"groups"`
 	Software   []*softwareScore `json:"software"`
@@ -173,6 +175,7 @@ func (a *attribution) credit(path packetPath, w walletID, k groupKey, name strin
 }
 
 func (a *attribution) finalize() {
+	a.finishOperators()
 	// Count each signing wallet once. Collapse only an unambiguous,
 	// distinctive memo shared by several wallets in this scope. Retain
 	// separate raw memo groups for the leaderboard and software panels.
@@ -192,6 +195,13 @@ func (a *attribution) finalize() {
 			walletLabels[w] = label
 		}
 		a.Groups = append(a.Groups, g)
+	}
+	for _, g := range a.Operators {
+		if g.ID != "" {
+			for _, w := range g.Wallets {
+				walletLabels[w] = "\x00operator/" + g.ID
+			}
+		}
 	}
 	distinct := map[string]bool{}
 	a.Active = 0

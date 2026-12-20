@@ -6,7 +6,7 @@ let expandedPeers = false,
   mapPage = 0
 const routes = { filter: 'all', search: '', page: 0, sort: 'packet_count', direction: -1 }
 import { softwarePanel, softwareDetails, identityDetails, rankLabel } from './software.js'
-let grouping = 'groups',
+let grouping = 'operators',
   currentScope,
   ranked
 import {
@@ -153,10 +153,10 @@ function board(kind, rows, title, toggle = false) {
   const count = (r, l, i) =>
     `<td><span class="barval"><i style="--tint:${inks[i]};--w:${(r[l].count / max[l]) * 100}%"></i>${fmt(r[l].count)}</span></td>`
   const ms = (r, l) => `<td title="${fmt(r[l].samples)} latency samples">${dur(r[l][metric])}</td>`
-  return `<section class="panel board"><div class="heading"><h2>${title}</h2>${toggle ? buttons(tabs, kind, 'tab', 'tabs') : signer ? buttons({ groups: 'Memo', relayers: 'Wallet' }, grouping, 'grouping') : ''}</div>
+  return `<section class="panel board"><div class="heading"><h2>${title}</h2>${toggle ? buttons(tabs, kind, 'tab', 'tabs') : signer ? buttons({ operators: 'Operator', groups: 'Memo', relayers: 'Wallet' }, grouping, 'grouping') : ''}</div>
  ${
    rows.length
-     ? `<div class="scroll" tabindex="0"><table><thead><tr>${signer ? '<th>#</th>' : ''}<th class="left">${signer ? (grouping === 'groups' ? 'Memo / wallets' : 'Wallet / chain') : 'Chain'}</th>
+     ? `<div class="scroll" tabindex="0"><table><thead><tr>${signer ? '<th>#</th>' : ''}<th class="left">${signer ? (grouping === 'operators' ? 'Operator / wallets' : grouping === 'groups' ? 'Memo / wallets' : 'Wallet / chain') : 'Chain'}</th>
  ${Object.entries(headers)
    .map(
      ([k, h]) =>
@@ -174,7 +174,7 @@ function board(kind, rows, title, toggle = false) {
    .join('')}</tbody></table></div>`
      : '<p class="blank">No ' + (signer ? 'attributed winners' : 'observations') + ' in this window.</p>'
  }
- <div class="caption"><span>${signer ? 'Memos are self-reported. Shared or changing memos can merge or split operators. Select a row label for details.' : 'Chain totals include all locally observed events. Latency requires matching events.'}</span><button class="link" data-action="method">Measurement guide</button></div></section>`
+ <div class="caption"><span>${signer ? grouping === 'operators' ? 'SmartStake directory and operator-listed wallets. Unlisted addresses stay separate. Select a row to inspect the mapping.' : 'Memos are self-reported. Shared or changing memos can merge or split operators. Select a row label for details.' : 'Chain totals include locally observed discovery events. Latency requires matching events.'}</span><button class="link" data-action="method">Measurement guide</button></div></section>`
 }
 const motion = matchMedia('(prefers-reduced-motion: reduce)')
 motion.addEventListener('change', () => {
@@ -272,7 +272,7 @@ function method() {
  <div><h3 class="purple">Acknowledgement</h3><p>Ack written on B to acknowledgement on A. Counted on A.</p></div>
  <div><h3 class="gold">Round trip</h3><p>Send to acknowledgement on A for the same packet. Counted on A. The trend column shows round trips.</p></div>
  <p>Each leg counts when observed. Older winners recovered from retained race records count at estimated commit times. These estimates never contribute to latency samples. Only matched timestamps in order contribute to latency. A dash means no timed sample. P50 is the median and P95 is the 95th percentile. Each summary pools individual samples across the selected window.</p>
- <p>Each signing wallet counts once. Wallets with the same single distinctive memo count as one active relayer. Missing or generic memos and conflicting labels leave wallets separate. The memo leaderboard shows every label, so one wallet can appear in several rows. Software is inferred from memo text. Chain icons mark where wallets using each label signed receive or acknowledgement messages.</p>
+ <p>Operator rankings use exact chain and wallet matches from SmartStake and operator configuration. Active estimates group registered wallets first, then unlisted wallets with a single distinctive shared memo. Missing or generic memos and conflicting labels leave wallets separate. The memo leaderboard shows every label, so one wallet can appear in several rows. Software is inferred from memo text. Chain icons mark where wallets using each label signed receive or acknowledgement messages.</p>
  <p>Route arrows follow the send. The chain diagram counts distinct packets observed in each direction. Dots show direction. Dashed circles on the overview count partial routes per reader. Full coverage means both ends have readers. Reader status shows current freshness. Discovery adds observed routes to maps and route tables. Chain charts include discovered routes. Overview latency, packet explorer and relayer rankings cover configured routes. Open a chain or route for timed sample counts. Signers appear only when Streamer can attribute a leg.</p></div>`,
   )
 }
@@ -530,7 +530,7 @@ document.addEventListener('click', (e) => {
     case 'identity': {
       const row = ranked[Number(val)]
       return open(
-        row.signer ? 'Signing wallet' : 'Relayer memo',
+        row.signer ? 'Signing wallet' : row.source ? 'Operator attribution' : 'Relayer memo',
         identityDetails(row, currentScope.groups || [], name),
       )
     }
