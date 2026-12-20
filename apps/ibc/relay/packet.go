@@ -300,3 +300,10 @@ func matches(j Job, local, peer ibc.End) bool {
 	}
 	return false
 }
+
+// ExtractPacket recovers exact committed bytes for a matching successful event.
+// Events are hints until verified against a trusted state root.
+func ExtractPacket(block *ctypes.ResultBlockResults, hint ibc.Event) (channel.Packet, error) {
+	p, _, err := extract(block, hint)
+	return p, err
+}
