@@ -168,6 +168,9 @@ func (a *Analytics) work(chain string, attempts map[int64]retry, now time.Time) 
 	return jobs[:min(len(jobs), 12)]
 }
 func (a *Analytics) creditBlock(chain string, h int64, winners map[legKey]string) int {
+	return a.creditAt(chain, h, winners, 0)
+}
+func (a *Analytics) creditAt(chain string, h int64, winners map[legKey]string, legacyAt int64) int {
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	n := 0
@@ -178,6 +181,9 @@ func (a *Analytics) creditBlock(chain string, h int64, winners map[legKey]string
 		e := ibc.Observation{Kind: k.Kind, SrcChannel: k.SC, DstChannel: k.DC, SrcPort: k.SP, DstPort: k.DP}
 		path, passive := a.discoveryPath(chain, e)
 		if !passive {
+			if legacyAt != 0 {
+				continue
+			}
 			for p := range a.routes {
 				if p.SourceChannel != k.SC || p.DestinationChannel != k.DC {
 					continue
@@ -210,6 +216,15 @@ func (a *Analytics) creditBlock(chain string, h int64, winners map[legKey]string
 		t, ok := rows[seq]
 		if !ok {
 			continue
+		}
+		if legacyAt > 0 {
+			if k.Kind == ibc.Receive && t.Recv == legacyAt && t.RecvHeight == 0 {
+				t.RecvHeight = h
+			} else if k.Kind == ibc.Acknowledge && t.Ack == legacyAt && t.AckHeight == 0 {
+				t.AckHeight = h
+			} else {
+				continue
+			}
 		}
 		switch {
 		case k.Kind == ibc.Receive && path.Destination == chain && t.RecvHeight == h && t.RecvSigner == "":

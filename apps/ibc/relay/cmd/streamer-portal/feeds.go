@@ -528,6 +528,14 @@ func (a *Analytics) Run(ctx context.Context) {
 		if feed.TLS != "" && strings.HasSuffix(feed.Observations, "/ibc/observations") {
 			workers.Add(1)
 			go func() { defer workers.Done(); a.enrich(ctx, feed) }()
+			if feed.Mode == "embedded" {
+				workers.Add(1)
+				go func() {
+					defer workers.Done()
+					m := localDiscovery{rpc: strings.TrimSuffix(feed.Observations, "/ibc/observations"), client: a.clients[feed.Chain]}
+					a.recoverLegacy(ctx, feed.Chain, &m)
+				}()
+			}
 		}
 		workers.Add(1)
 		go func() {

@@ -129,3 +129,12 @@ display names are in [web/registry.js](web/registry.js). The filenames use the
 first 16 hexadecimal digits of each file's SHA-256 digest. Use a new filename
 when updating a mark. Missing logos fall back to initials. Display metadata
 does not define reader identities or authorize wallet routes.
+
+For embedded readers a finite startup migration also looks for old legs without
+a height. It uses retained clock pairs to choose candidate blocks and local
+commit times to refine misses. It never assigns a signer based on time alone.
+A successful matching relay message must have the same ports, channels,
+direction and sequence. Each reader makes at most one historical request
+per 300 ms with a three-second timeout and five candidate heights per group.
+Pruned results and ambiguous events stay unknown. External readers use only
+their retained verified clocks, with no unverified RPC fallback.
