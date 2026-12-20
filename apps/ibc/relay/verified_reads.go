@@ -15,6 +15,7 @@ import (
 // One immutable signed header per cache. All responses have passed the
 // store proof checks against its AppHash, including non-membership.
 type recentReads struct {
+	pending *pendingReads
 	results *core.ResultBlockResults
 	mu      sync.Mutex
 	queries map[string]*core.ResultABCIQuery

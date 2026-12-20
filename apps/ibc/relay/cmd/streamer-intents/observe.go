@@ -28,7 +28,8 @@ type arrival struct {
 	Hash     string    `json:"hash"`
 }
 
-func (s *monitor) admission(a arrival) {
+func (s *monitor) admission(a arrival) { s.observeTx(a, "admission") }
+func (s *monitor) observeTx(a arrival, phase string) {
 	const recv = "/ibc.core.channel.v1.MsgRecvPacket"
 	if !bytes.Contains(a.Tx, []byte(recv)) || len(a.Tx) > 1<<20 || a.At.IsZero() || a.Hash != fmt.Sprintf("%X", sha256.Sum256(a.Tx)) {
 		return
@@ -47,13 +48,23 @@ func (s *monitor) admission(a arrival) {
 			continue
 		}
 		if p, ok := s.route(v.Packet, false); ok {
-			s.b.record(message{path: p, Phase: "admission", Packet: v.Packet}, a.At, a.Hash)
+			s.b.record(message{path: p, Phase: phase, Packet: v.Packet}, a.At, a.Hash)
 		}
 	}
 }
-func (s *monitor) gap() {
+func (s *monitor) gap(entry bool) {
 	s.b.Lock()
 	defer s.b.Unlock()
+	if entry {
+		s.b.EntryGaps++
+		s.b.entryGapAt = time.Now()
+		for _, r := range s.b.rows {
+			if r.Entry == nil || r.Received == nil {
+				r.EntryGap = true
+			}
+		}
+		return
+	}
 	s.b.Gaps++
 	s.b.gapAt = time.Now()
 	for _, r := range s.b.rows {
@@ -62,15 +73,26 @@ func (s *monitor) gap() {
 		}
 	}
 }
-func (s *monitor) admissions() {
+func (s *monitor) connected(entry, on bool) {
+	s.b.Lock()
+	defer s.b.Unlock()
+	if entry {
+		s.b.Entries = on
+	} else {
+		s.b.Connected = on
+	}
+}
+func (s *monitor) subscribe(entry bool) {
+	phase, path := "admission", "/mempool/subscribe"
+	if entry {
+		phase, path = "entry", "/mempool/entries"
+	}
 	cli := &http.Client{Transport: &http.Transport{ResponseHeaderTimeout: 4 * time.Second}}
 	for {
-		resp, err := cli.Get(s.Admissions + "/mempool/subscribe")
+		resp, err := cli.Get(s.Admissions + path)
 		if err == nil {
 			if resp.StatusCode == 200 {
-				s.b.Lock()
-				s.b.Connected = true
-				s.b.Unlock()
+				s.connected(entry, true)
 				d := json.NewDecoder(resp.Body)
 				var prev arrival
 				for {
@@ -79,18 +101,16 @@ func (s *monitor) admissions() {
 						break
 					}
 					if prev.Sequence != 0 && (a.Sequence != prev.Sequence+1 || a.Dropped != prev.Dropped) {
-						s.gap()
+						s.gap(entry)
 					}
-					s.admission(a)
+					s.observeTx(a, phase)
 					prev = a
 				}
 			}
 			resp.Body.Close()
 		}
-		s.b.Lock()
-		s.b.Connected = false
-		s.b.Unlock()
-		s.gap()
+		s.connected(entry, false)
+		s.gap(entry)
 		time.Sleep(2 * time.Second)
 	}
 }
@@ -179,7 +199,7 @@ func (s *monitor) prove(ctx context.Context, m message, h *core.ResultCommit) {
 	s.b.Unlock()
 }
 func (s *monitor) follow(ctx context.Context) {
-	var last int64
+	var last, previewed int64
 	var pending []message
 	jobs := make(chan func(), 64)
 	for range 3 {
@@ -192,7 +212,11 @@ func (s *monitor) follow(ctx context.Context) {
 	// Never load historical blocks on startup. External readers require H+1
 	// before returning H. An embedded reader can deliver the hint at H.
 	// Poll faster only while a newly observed send is waiting on H+1.
-	ticker := time.NewTicker(200 * time.Millisecond)
+	interval := 200 * time.Millisecond
+	if s.External {
+		interval = 45 * time.Millisecond
+	}
+	ticker := time.NewTicker(interval)
 	defer ticker.Stop()
 	fast := false
 	for {
@@ -202,7 +226,7 @@ func (s *monitor) follow(ctx context.Context) {
 		case <-ticker.C:
 		}
 		if fast && len(pending) == 0 {
-			ticker.Reset(200 * time.Millisecond)
+			ticker.Reset(interval)
 			fast = false
 		}
 		tip, err := s.rpc.Commit(ctx, nil)
@@ -217,6 +241,10 @@ func (s *monitor) follow(ctx context.Context) {
 		s.b.Unlock()
 		end := tip.Height
 		if s.External {
+			if tip.Height > previewed {
+				previewed = tip.Height
+				go s.preview(ctx, previewed)
+			}
 			end--
 		}
 		if last == 0 {
@@ -267,5 +295,44 @@ func (s *monitor) follow(ctx context.Context) {
 			}
 		}
 
+	}
+}
+
+// Speculative sends are hints only. The regular block path independently
+// recovers the original packet and obtains proof from the pinned reader.
+func (s *monitor) preview(ctx context.Context, height int64) {
+	ctx, cancel := context.WithTimeout(ctx, 1200*time.Millisecond)
+	defer cancel()
+	for i := 0; i < 12; i++ {
+		if i > 0 {
+			time.Sleep(75 * time.Millisecond)
+		}
+		req, e := http.NewRequestWithContext(ctx, "GET", fmt.Sprintf("%s/ibc/preview?height=%d", s.RPC, height), nil)
+		if e != nil {
+			return
+		}
+		resp, e := http.DefaultClient.Do(req)
+		if e != nil {
+			return
+		}
+		if resp.StatusCode != 200 {
+			resp.Body.Close()
+			if resp.StatusCode == 204 {
+				continue
+			}
+			return
+		}
+		var packets []channel.Packet
+		err := json.NewDecoder(resp.Body).Decode(&packets)
+		resp.Body.Close()
+		if err != nil || len(packets) > 8 {
+			return
+		}
+		for _, q := range packets {
+			if p, ok := s.route(q, true); ok {
+				s.enqueue(message{path: p, Block: height, Phase: "hint", Packet: q})
+			}
+		}
+		return
 	}
 }

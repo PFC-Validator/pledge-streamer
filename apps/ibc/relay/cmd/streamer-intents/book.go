@@ -38,6 +38,9 @@ type message struct {
 	evidence
 }
 type timing struct {
+	EntryHash string `json:"entry_tx_hash,omitempty"`
+	EntryGap  bool   `json:"entry_gap"`
+	EntryLead *int64 `json:"verified_entry_lead_us"`
 	path
 	Sequence      uint64     `json:"sequence"`
 	Digest        string     `json:"payload_sha256"`
@@ -63,6 +66,8 @@ type row struct {
 	created time.Time
 }
 type status struct {
+	Entries      bool      `json:"entries_connected"`
+	EntryGaps    uint64    `json:"entry_gaps"`
 	UnmatchedACK uint64    `json:"unmatched_acks"`
 	Results      int64     `json:"results_height"`
 	Network      string    `json:"network"`
@@ -81,8 +86,9 @@ type status struct {
 type book struct {
 	sync.Mutex
 	status
-	gapAt time.Time
-	rows  map[string]*row
+	gapAt      time.Time
+	entryGapAt time.Time
+	rows       map[string]*row
 }
 
 func (b *book) record(m message, at time.Time, hash string) {
@@ -117,6 +123,11 @@ func (b *book) record(m message, at time.Time, hash string) {
 			now := time.Now().UTC()
 			r.Verified = &now
 		}
+	case "entry":
+		if r.Entry == nil || at.Before(*r.Entry) {
+			r.Entry = &at
+			r.EntryHash = hash
+		}
 	case "admission":
 		if r.Admitted == nil || at.Before(*r.Admitted) {
 			r.Admitted = &at
@@ -134,6 +145,19 @@ func (b *book) record(m message, at time.Time, hash string) {
 	case "acknowledge_packet":
 		if r.Ack == nil {
 			r.Ack = &at
+		}
+	}
+	if r.Entry != nil && r.Received != nil {
+		start, end := *r.Received, *r.Entry
+		if start.After(end) {
+			start, end = end, start
+		}
+		if !b.entryGapAt.Before(start.Add(-time.Second)) && !b.entryGapAt.After(end.Add(time.Second)) {
+			r.EntryGap = true
+		}
+		if r.Verified != nil {
+			v := r.Entry.Sub(*r.Verified).Microseconds()
+			r.EntryLead = &v
 		}
 	}
 	if r.Admitted != nil && r.Received != nil {
