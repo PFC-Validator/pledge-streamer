@@ -55,6 +55,7 @@ type portalState struct {
 	Dropped  int64
 }
 type Analytics struct {
+	owners       directory
 	adapters     map[string]*localDiscovery
 	discovery    discoveryState
 	routes       map[packetPath]bool

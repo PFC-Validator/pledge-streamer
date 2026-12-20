@@ -13,13 +13,13 @@ const plural = (n, label) => fmt(n) + ' ' + label + (n === 1 ? '' : 's')
 const address = (s) => (s.length > 22 ? s.slice(0, 10) + '…' + s.slice(-7) : s)
 const wallets = (r) => r.wallets || []
 const caveat = 'Memos are self-reported. Shared or changing memos can merge or split operators.'
-const identity = (r) => (r.memo ? r.label : address(r.signer || r.label))
+const identity = (r) => (r.source ? (r.id ? r.name : address(r.name)) : r.memo ? r.label : address(r.signer || r.label))
 const share = (n, total) => (n && n / total < 0.001 ? '<0.1%' : ((100 * n) / total).toFixed(1) + '%')
 
 export function softwarePanel(scope, name, link = false) {
   const rows = scope.software || []
   const total = rows.reduce((n, r) => n + count(r), 0)
-  const all = count(scope.total || scope)
+  const all = count(scope.total || scope) + (scope.discovered || []).reduce((n, row) => n + count(row), 0)
   const groups = scope.active_relayers
   const summary =
     '<div class="activity"><span><b>' +
@@ -36,7 +36,7 @@ export function softwarePanel(scope, name, link = false) {
     summary +
     '</div>' +
     (total
-      ? '<div class="shares" aria-hidden="true">' +
+      ? '<p class="scope-note">Share of <b>' + fmt(total) + '</b> receive and ACK legs with identified signers on configured routes.</p><div class="shares" aria-hidden="true">' +
         rows
           .map((r) => '<span style="background:' + color(r) + ';flex:' + count(r) + '"></span>')
           .join('') +
@@ -57,7 +57,7 @@ export function softwarePanel(scope, name, link = false) {
               esc(share(count(r), total)) +
               '</span><small>' +
               fmt(count(r)) +
-              ' legs</small>' +
+              ' legs</small><small class="observed-share">' + esc(share(count(r), all)) + ' of observed</small>' +
               '<span class="where">' +
               (r.chains || [])
                 .slice(0, 6)
@@ -86,7 +86,8 @@ export function softwarePanel(scope, name, link = false) {
     fmt(total) +
     ' of ' +
     fmt(all) +
-    ' receive and ack legs have a signer. Select a software label for memo samples. Active relayers are estimated from wallets and distinctive shared memos.</span>' +
+    ' observed legs have an identified signer. Software labels come from memos.' +
+    (scope.discovery_truncated || scope.truncated ? ' Coverage is incomplete.' : '') + '</span>' +
     (link
       ? '<a class="link" href="#leaderboard">View leaderboard →</a>'
       : '<button class="link" data-action="method">Measurement guide</button>') +
@@ -96,7 +97,7 @@ export function softwarePanel(scope, name, link = false) {
 export function rankLabel(r, i, name) {
   const meta = r.signer
     ? name(r.chain)
-    : esc(r.software || 'Unknown') + ' · ' + plural(wallets(r).length, 'wallet')
+    : esc(r.source || r.software || 'Unknown') + ' · ' + plural(wallets(r).length, 'wallet')
   return (
     '<button class="flat rank-label" data-action="identity" data-val="' +
     i +
@@ -150,6 +151,13 @@ function memo(r) {
   )
 }
 export function identityDetails(r, groups, name) {
+  if (r.source) {
+    const evidence = r.source.includes('SmartStake') && /^[a-fA-F0-9]{16}$/.test(r.id)
+      ? '<a class="link" target="_blank" rel="noopener" href="https://github.com/SmartStake/relayers/blob/main/relayers/' + r.id + '.json">SmartStake record ↗</a>'
+      : ''
+    return '<h3>' + esc(r.id ? r.name : 'Unlisted wallet') + '</h3><p>' + esc(r.source) + ' · Exact chain and signing address</p>' + evidence + timing(r) + walletList(r, name) +
+      '<p>Directory listings are self-reported. A shared memo alone never assigns a wallet to an operator.</p>'
+  }
   if (!r.signer) return memo(r) + timing(r) + walletList(r, name) + '<p>' + caveat + '</p>'
   const labels = groups.filter((g) =>
     wallets(g).some((w) => w.chain === r.chain && w.signer === r.signer),

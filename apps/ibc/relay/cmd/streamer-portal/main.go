@@ -46,6 +46,7 @@ type WalletRoute struct {
 	Channel     string `json:"channel"`
 }
 type portalConfig struct {
+	OperatorFile   string                  `json:"operator_file,omitempty"`
 	Counterparties []counterparty          `json:"counterparties,omitempty"`
 	Environment    string                  `json:"environment"`
 	Feeds          []Feed                  `json:"feeds"`
@@ -110,6 +111,10 @@ func portal(ctx context.Context, c portalConfig, demo bool) (http.Handler, error
 		}
 	}
 	a, e := NewAnalytics(c.Feeds, c.History)
+	if e != nil {
+		return nil, e
+	}
+	a.owners, e = readDirectory(c.OperatorFile, ids)
 	if e != nil {
 		return nil, e
 	}

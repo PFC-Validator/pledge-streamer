@@ -305,6 +305,7 @@ func (a *Analytics) report(now, window int64, source, destination string) analyt
 			chains[chain].signers.add(chain, signer, ack, value)
 			key, software, generic := classifyMemo(chain, signer, memo)
 			for _, board := range []*attribution{&report.attribution, &path.attribution, &chains[chain].attribution} {
+				board.creditOperator(a.owners, walletID{chain, signer}, ack, value)
 				board.credit(p.packetPath, walletID{chain, signer}, key, software, generic, ack, value)
 				board.bySoftware[software].observeMemo(memo, sample, chain)
 			}

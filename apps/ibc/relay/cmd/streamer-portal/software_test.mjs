@@ -92,3 +92,18 @@ test('memo samples show their provenance, count and missing records without inje
     assert.ok(html.includes(expected), expected)
   assert.doesNotMatch(html, /<script>/)
 })
+
+test('signed denominator and observed denominator include different coverage', () => {
+  const panel = softwarePanel({ total: {receive: leg(3), ack: leg(2)},
+    discovered: [{receive: leg(5), ack: leg(0)}], discovery_truncated: true,
+    software:[group,extra], relayers:[w,second] }, name)
+  assert.match(panel,/75.0%/)
+  assert.match(panel,/30.0% of observed/)
+  assert.match(panel,/4 of 10/)
+  assert.match(panel,/Coverage is incomplete/)
+})
+test('operator rows show a directory claim and escape the display name', () => {
+  const r = {...group, source:'SmartStake', id:'0123456789ABCDEF', name:'<owner>'}
+  assert.match(rankLabel(r,0,name), /&lt;owner&gt;/)
+  assert.match(identityDetails(r,[],name), /relayers\/0123456789ABCDEF.json/)
+})
