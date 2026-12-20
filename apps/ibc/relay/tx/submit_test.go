@@ -101,7 +101,11 @@ func (f *fixture) ABCIQueryWithOptions(_ context.Context, path string, data cbyt
 				f.t.Fatal(err)
 			}
 		}
-		result, err := codec.NewAnyWithValue(&channel.MsgRecvPacketResponse{Result: f.simulated})
+		var reply sdk.Msg = &channel.MsgRecvPacketResponse{Result: f.simulated}
+		if body.Messages[1].TypeUrl == "/ibc.core.channel.v1.MsgTimeout" {
+			reply = &channel.MsgTimeoutResponse{Result: f.simulated}
+		}
+		result, err := codec.NewAnyWithValue(reply)
 		if err != nil {
 			f.t.Fatal(err)
 		}
@@ -253,6 +257,34 @@ func TestOnePassUnsignedProbe(t *testing.T) {
 		f.cfg.Broadcast = false
 		if _, e := Probe(t.Context(), f, f.cfg, f.msgs, 500000); e == nil || f.simulations != 1 {
 			t.Fatal("fee cap missed")
+		}
+	}
+}
+
+func TestTimeoutReservation(t *testing.T) {
+	stop := errors.New("stop before signing")
+	for chain := range networks {
+		for _, result := range []channel.ResponseResultType{channel.SUCCESS, channel.NOOP} {
+			f := newFixture(t, chain)
+			f.cfg.Broadcast = true
+			f.cfg.Signer = "/must-not-run"
+			f.msgs[1] = &channel.MsgTimeout{Signer: f.cfg.Address}
+			f.simulated = result
+			reservations := 0
+			_, err := SubmitReserved(t.Context(), f, f.cfg, f.msgs, func(r Result) error {
+				reservations++
+				return stop
+			})
+			if result == channel.SUCCESS {
+				if !errors.Is(err, stop) || f.simulations != 2 || reservations != 1 {
+					t.Fatalf("%s timeout failed before exact-fee reservation: %v", chain, err)
+				}
+			} else if err == nil || reservations != 0 {
+				t.Fatalf("%s reserved a no-op timeout", chain)
+			}
+			if f.broadcasts != 0 {
+				t.Fatal("unexpected broadcast")
+			}
 		}
 	}
 }

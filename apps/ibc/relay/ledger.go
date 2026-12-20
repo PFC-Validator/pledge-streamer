@@ -6,6 +6,7 @@ import (
 	"os"
 	"path/filepath"
 
+	"github.com/PFC-Validator/pledge-streamer/apps/ibc"
 	"github.com/PFC-Validator/pledge-streamer/apps/ibc/relay/tx"
 	"golang.org/x/sys/unix"
 )
@@ -23,6 +24,8 @@ type ledger struct {
 	lock     *os.File
 	file     string
 	limit    int
+	observed map[ibc.Event]bool
+	packets  chan []Job
 	failed   bool
 }
 
@@ -85,12 +88,11 @@ func (l *ledger) save() (err error) {
 	if err = os.Rename(f.Name(), l.file); err != nil {
 		return err
 	}
-	d, err := os.Open(dir)
-	if err != nil {
+	if err := syncDir(dir); err != nil {
 		return err
 	}
-	defer d.Close()
-	return d.Sync()
+	l.publishPackets()
+	return nil
 }
 func (l *ledger) reserve(id string, r tx.Result) error {
 	_, seen := l.Attempts[id]

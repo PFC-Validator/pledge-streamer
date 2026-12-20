@@ -6,6 +6,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"os"
 	"strconv"
 	"time"
 
@@ -174,6 +175,11 @@ func head(ctx context.Context, n Source, chain string) (client.Height, time.Time
 // Prepare builds a single atomic transaction for the local target. Peers supply
 // hints and proofs only. The local IBC client is the trust anchor.
 func Prepare(ctx context.Context, local, peer Source, here, there ibc.End, job Job, signer string) ([]sdk.Msg, error) {
+	return (*ledger)(nil).prepare(ctx, local, peer, here, there, job, signer)
+}
+
+// A nil ledger is the usual unsigned/API path.
+func (l *ledger) prepare(ctx context.Context, local, peer Source, here, there ibc.End, job Job, signer string) ([]sdk.Msg, error) {
 	e := job.Hint
 	if !matches(job, here, there) {
 		return nil, errors.New("packet is not on configured path")
@@ -187,6 +193,11 @@ func Prepare(ctx context.Context, local, peer Source, here, there ibc.End, job J
 	seq, err := strconv.ParseUint(e.Sequence, 10, 64)
 	if err != nil || seq == 0 || strconv.FormatUint(seq, 10) != e.Sequence {
 		return nil, errors.New("bad sequence")
+	}
+	// A new send can reach the observer before the local store view
+	// includes it. Absence at an earlier height is not settlement.
+	if job.Kind == "timeout" && dst.RevisionHeight < uint64(e.Height) {
+		return nil, ErrWait
 	}
 	var value []byte
 	h := int64(dst.RevisionHeight)
@@ -211,19 +222,31 @@ func Prepare(ctx context.Context, local, peer Source, here, there ibc.End, job J
 	if err != nil {
 		return nil, err
 	}
-	from := peer
-	if job.Kind == "timeout" {
-		from = local
-	} else if src.RevisionHeight <= uint64(e.Height) {
-		return nil, ErrWait
+	var p channel.Packet
+	var ack []byte
+	if job.Kind == "timeout" && l != nil {
+		p, err = l.loadPacket(job)
+		if err != nil && !errors.Is(err, os.ErrNotExist) {
+			return nil, err
+		}
 	}
-	block, err := from.BlockResults(ctx, &e.Height)
-	if err != nil {
-		return nil, err
-	}
-	p, ack, err := extract(block, e)
-	if err != nil {
-		return nil, err
+	if p.Sequence == 0 {
+		// Legacy journals and newly queued sends can still use block results
+		// while the background writer catches up. ACKs always use peer data.
+		from := peer
+		if job.Kind == "timeout" {
+			from = local
+		} else if src.RevisionHeight <= uint64(e.Height) {
+			return nil, ErrWait
+		}
+		block, err := from.BlockResults(ctx, &e.Height)
+		if err != nil {
+			return nil, err
+		}
+		p, ack, err = extract(block, e)
+		if err != nil {
+			return nil, err
+		}
 	}
 	if job.Kind == "recv" {
 		if expired(p, dst, now) {

@@ -11,10 +11,10 @@ cd apps/ibc/relay
 export GOWORK=off
 go build -trimpath -o ./bin/streamer-relay ./cmd/streamer-relay
 go build -trimpath -o ./bin/streamer-ibc-admin ./cmd/streamer-ibc-admin
-go test -tags ibcsim -count=1 -run '^TestStreamerRoundTrip$' .
+go test -tags ibcsim -count=1 -run '^Test(StreamerRoundTrip|PacketTimeoutRefund)$' .
 ```
 
-The last command exercises an in-memory IBC round trip. No funded account is needed.
+The tests run an in-memory IBC round trip and verify that expired, unreceived transfers refund the sender. They use test accounts. A simulated route says nothing about which networks have signing workers in production.
 
 ## Monitor readers
 
