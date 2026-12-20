@@ -342,3 +342,32 @@ func TestPrefetchBoundaries(t *testing.T) {
 	}
 	_ = n
 }
+
+func TestPathPrefetchStillVerifies(t *testing.T) {
+	o, n := sourceFixture(t)
+	k := host.ChannelKey("transfer", o.cfg.Routes[0].A.Channel)
+	keys := []string{string(k)}
+	queries := prefetchQueries(t.Context(), n, 2, keys)
+	if len(queries) != 1 {
+		t.Fatal("missing pinned query")
+	}
+	store := func(src Source) checkedStore {
+		return checkedStore{&recentReads{pending: &pendingReads{queries: queries}}, src, n.tip.SignedHeader}
+	}
+	// The fallback returns bad data. A verified prefetch should avoid it.
+	if _, e := read(t.Context(), store(tamperStore{n}), k, 2); e != nil {
+		t.Fatal(e)
+	}
+	queries[string(k)].Response.Height = 1
+	if _, e := read(t.Context(), store(tamperStore{n}), k, 2); e == nil {
+		t.Fatal("wrong height")
+	}
+	queries[string(k)].Response.Height = 2
+	queries[string(k)].Response.Value = []byte("changed")
+	if _, e := read(t.Context(), store(tamperStore{n}), k, 2); e == nil {
+		t.Fatal("accepted invalid proof")
+	}
+	if _, e := read(t.Context(), store(n), k, 2); e != nil {
+		t.Fatal("failed normal read fallback", e)
+	}
+}

@@ -128,6 +128,7 @@ type checkedBlock struct {
 	validators *cm.ValidatorSet
 }
 type onlyReader struct {
+	pathKeys  []string // immutable store key names from the last successful route check
 	pending   *pendingReads
 	published ibc.Snapshot
 	recent    map[int64]*recentReads
@@ -433,7 +434,13 @@ func (o *onlyReader) step(ctx context.Context, index int, block blockHint) error
 	s := checkedStore{cache, n, tip.header}
 	h := tip.header.Height - 1
 	status := o.state()
-	if status.Provider != o.cfg.IBCOnly.Providers[index] || status.ProofHeight == 0 || h-status.ProofHeight >= 10 {
+	var nextKeys []string
+	if o.cfg.IBCOnly.Fast && !o.cfg.IBCOnly.ProofOnly {
+		// The only consumer of these speculative values is checkedStore.verified.
+		cache.pending = o.prefetched(index, h)
+	}
+	if status.Provider != o.cfg.IBCOnly.Providers[index] || status.ProofHeight == 0 || h-status.ProofHeight >= pathRefreshInterval {
+		started := time.Now()
 		if o.cfg.IBCOnly.AwaitChannel {
 			sequence, e := verifiedSequence(ctx, s)
 			if e != nil {
@@ -451,6 +458,16 @@ func (o *onlyReader) step(ctx context.Context, index int, block blockHint) error
 		}
 		status.ProofHeight = h
 		status.Paths = len(o.cfg.Routes)
+		if o.cfg.IBCOnly.Fast && !o.cfg.IBCOnly.ProofOnly {
+			nextKeys = make([]string, 0, len(cache.queries))
+			for k := range cache.queries {
+				if len(nextKeys) >= 24 {
+					break
+				}
+				nextKeys = append(nextKeys, k)
+			}
+			slog.Info("verified IBC paths", "chain", o.cfg.Chain, "store_height", h, "elapsed_ms", time.Since(started).Milliseconds(), "paths", status.Paths)
+		}
 	}
 	var ok, bad int64
 	status.ProofOnly = o.cfg.IBCOnly.ProofOnly
@@ -504,6 +521,9 @@ func (o *onlyReader) step(ctx context.Context, index int, block blockHint) error
 	o.mu.Lock()
 	if !status.ProofOnly {
 		o.publish(o.observer.Snapshot(), tip.header.Height, cache)
+	}
+	if nextKeys != nil {
+		o.pathKeys = nextKeys
 	}
 	o.status = status
 	o.active = index
