@@ -4,6 +4,8 @@ package relay
 
 import (
 	"fmt"
+	"os"
+	"path/filepath"
 	"testing"
 	"time"
 
@@ -77,17 +79,62 @@ func TestPacketTimeoutRefund(t *testing.T) {
 				require.Len(t, todo, 1)
 				j := todo[0]
 				require.Equal(t, "timeout", j.Kind)
+				// Journal the local send before any peer is available.
+				file := filepath.Join(t.TempDir(), "live.json")
+				l, err := openLedger(file, src.Chain, sender.String(), 1)
+				require.NoError(t, err)
+				stop := l.startPackets(t.Context(), a)
+				defer func() {
+					if l != nil {
+						stop()
+						l.lock.Close()
+					}
+				}()
+				require.NoError(t, l.observeSends([]ibc.Route{route}, a.observer.Snapshot()))
+				record := filepath.Join(l.packetDir(), packetName(j))
+				require.Eventually(t, func() bool { _, err := os.Stat(record); return err == nil }, 3*time.Second, time.Millisecond)
+				stop()
+				require.NoError(t, l.lock.Close())
+
+				// Restart with neither observer history nor the original block.
+				// Any attempt to read local results now fails the simulation.
+				a.result = nil
+				a.observer, err = ibc.New(src.Chain, []ibc.Route{route})
+				require.NoError(t, err)
+				l, err = openLedger(file, src.Chain, sender.String(), 1)
+				require.NoError(t, err)
+				stop = l.startPackets(t.Context(), a)
+				todo, err = l.track(route, a.observer.Snapshot(), b.observer.Snapshot(), nil)
+				require.NoError(t, err)
+				require.Len(t, todo, 1)
+				j = todo[0]
 				peer := remoteFixture(t, b, dst.Chain)
 				prepare := func() ([]sdk.Msg, error) {
-					return Prepare(t.Context(), a, peer, src, dst, j, sender.String())
+					return l.prepare(t.Context(), a, peer, src, dst, j, sender.String())
 				}
-				_, err := prepare()
+				_, err = prepare()
 				require.ErrorIs(t, err, ErrWait)
 				c.CurrentTime = expiry
 				c.UpdateTime()
 				c.CommitBlock(b.TestChain)
 				c.CommitBlock(a.TestChain)
 				require.Less(t, b.LastHeader.Header.Height, j.Hint.Height)
+				// A valid packet with different data must fail the current
+				// commitment check even when read from private storage.
+				info, err := os.Stat(record)
+				require.NoError(t, err)
+				require.Equal(t, os.FileMode(0600), info.Mode().Perm())
+				original, err := os.ReadFile(record)
+				require.NoError(t, err)
+				var bad ch.Packet
+				require.NoError(t, bad.Unmarshal(original))
+				bad.Data = []byte("changed")
+				altered, err := bad.Marshal()
+				require.NoError(t, err)
+				require.NoError(t, os.WriteFile(record, altered, 0600))
+				_, err = prepare()
+				require.ErrorContains(t, err, "commitment mismatch")
+				require.NoError(t, os.WriteFile(record, original, 0600))
 				msgs, err := prepare()
 				require.NoError(t, err)
 				timeout := msgs[len(msgs)-1].(*ch.MsgTimeout)
@@ -99,6 +146,10 @@ func TestPacketTimeoutRefund(t *testing.T) {
 				require.Empty(t, jobs(route, a.observer.Snapshot(), b.observer.Snapshot()))
 				_, err = prepare()
 				require.ErrorIs(t, err, ErrDone)
+				remaining, err := l.track(route, a.observer.Snapshot(), b.observer.Snapshot(), nil)
+				require.NoError(t, err)
+				require.Empty(t, remaining)
+				require.Eventually(t, func() bool { _, err := os.Stat(record); return os.IsNotExist(err) }, 3*time.Second, time.Millisecond)
 			})
 		}
 	}

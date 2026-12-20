@@ -206,7 +206,7 @@ func (w *worker) measure(ctx context.Context, r ibc.Route, j Job, row *RaceRow, 
 	}
 	go peer.ABCIQueryWithOptions(ctx, "/store/ibc/key", k, rpc.ABCIQueryOptions{Height: height - 1, Prove: true})
 	prep := time.Now()
-	msgs, e := Prepare(ctx, local, peer, r.A, r.B, j, w.signer)
+	msgs, e := w.ledger.prepare(ctx, local, peer, r.A, r.B, j, w.signer)
 	tr.add("prepare_after_header", prep)
 	if e != nil {
 		return e

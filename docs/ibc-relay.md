@@ -52,7 +52,17 @@ To run the optional read-only check on forwarded ports, set `STREAMER_TEST_CHAIN
 * For real submission, configure `tx.broadcast=true`, absolute `tx.signer`, a persistent absolute `journal` file, and `max_attempts`. Enable the local submission interface and launch with `-broadcast`. The executable receives binary protobuf SignDoc bytes on stdin and returns exactly 64 low-S R||S bytes on stdout. It must independently enforce chain, signer, allowed messages, channels, spend and fee policy. Use SHA-256 on Phoenix and Osmosis, Keccak-256 on Injective. No mnemonic is accepted.
 * One exclusive journal per account records a lifetime ceiling of 1 to 10,000 attempts. The fee ceiling is per attempt. A durable reservation happens before signing. A signer failure or ambiguous RPC response consumes that reservation. The worker never automatically signs the same action twice. On restart keep both the journal and its lock file. Review failures before authorizing any manual retry.
 
-The worker polls every 350 ms when idle. The observer holds at most 2,048 block times and 512 events. Live workers journal up to 4,096 unresolved hints across restarts. Identifiers are retained without packet payloads. A hint still requires original block results. A worker offline beyond the observer window can miss packets entirely. Keep existing relayers in service until measured coverage, signer policy and operating costs have been verified.
+### Timeout recovery after pruning
+
+The observer holds up to 2,048 block times and 512 events. A live source worker queues up to 4,096 outstanding jobs in its signing journal. A background writer retrieves each observed outgoing transfer from local committed results, checks its outstanding commitment and saves the exact IBC packet under `<journal>.packets/`. This works even if the peer is offline. Receives and acknowledgements still use the normal peer evidence. Unsigned clients do not create a journal.
+
+Keep the JSON file, lock and packet directory together on the same persistent volume. The directory is private (0700) and files are private (0600). The packets include addresses, values and memos. Restrict volume and backup access like the journal itself. Budget up to 66 KiB per packet plus filesystem overhead. Back up a consistent snapshot. Never clear reservations or copy a journal to another signer.
+
+On restart, a saved packet replaces the historical send lookup. Its route, sequence and current source commitment must match. The worker still verifies the channel and client, destination expiry and a fresh non-receipt proof. Corrupt or mismatched packets cannot authorize signing. A timeout reservation survives an ambiguous broadcast. Terminal observations or confirmed completion retire the queued packet, and the writer removes obsolete files.
+
+Older journals load without conversion. While capture is pending or the packet is absent, the worker can still use retained block results. Watch for `timeout packet recovery gap` and `outstanding relay queue is full`. Restore access to the original verified results before pruning if capture failed. A missing send outside the observer window, or a crash before the packet was saved followed by loss of the original results, can still require manual recovery. Keep other relayers available until route coverage and operations have been verified.
+
+Run the offline recovery exercise from `apps/ibc/relay` with `GOWORK=off go test -tags ibcsim -count=1 -run '^TestPacketTimeoutRefund$' .`. The fixture reopens the journal, clears send history, tests a changed payload, submits the proven timeout to an in-memory IBC chain and checks the refund and cleared commitment.
 
 ## Pledge-2 standby
 

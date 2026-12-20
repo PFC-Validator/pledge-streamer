@@ -213,7 +213,7 @@ func terminal(j Job, s ibc.Snapshot) bool {
 func (w *worker) attempt(ctx context.Context, r ibc.Route, j Job) error {
 	ctx, cancel := context.WithTimeout(ctx, 18*time.Second)
 	defer cancel()
-	msgs, err := Prepare(ctx, w.target, w.peers[r.B.Chain], r.A, r.B, j, w.signer)
+	msgs, err := w.ledger.prepare(ctx, w.target, w.peers[r.B.Chain], r.A, r.B, j, w.signer)
 	if err != nil {
 		return err
 	}
@@ -250,6 +250,10 @@ type mark struct {
 func (w *worker) loop(ctx context.Context) error {
 	tick := time.NewTicker(350 * time.Millisecond)
 	defer tick.Stop()
+	if w.ledger != nil {
+		stop := w.ledger.startPackets(ctx, w.target)
+		defer stop()
+	}
 	state := map[string]mark{}
 	warned := map[string]time.Time{}
 	warn := func(key string, err error) {
@@ -272,6 +276,13 @@ func (w *worker) loop(ctx context.Context) error {
 		if l := w.ledger; l != nil {
 			if l.failed {
 				return errors.New("journal persistence failed")
+			}
+			// Capture local sends even while a transaction is pending or a
+			// peer is down. The observer can evict a send before it expires.
+			if err = l.observeSends(w.cfg.Routes, local); errors.Is(err, errQueueFull) {
+				warn("journal", err)
+			} else if err != nil {
+				return err
 			}
 			if l.Pending != "" {
 				if err = l.confirm(ctx, w.execution, local.Blocks[len(local.Blocks)-1].Height); err != nil {
@@ -305,7 +316,9 @@ func (w *worker) loop(ctx context.Context) error {
 				todo := jobs(r, local, v.s)
 				if w.ledger != nil {
 					todo, err = w.ledger.track(r, local, v.s, todo)
-					if err != nil {
+					if errors.Is(err, errQueueFull) {
+						warn("journal", err)
+					} else if err != nil {
 						return err
 					}
 				}
@@ -330,7 +343,8 @@ func (w *worker) loop(ctx context.Context) error {
 					switch {
 					case err == nil || errors.Is(err, ErrDone):
 						state[id] = mark{time.Now(), true}
-						if w.ledger != nil {
+						if w.ledger != nil && (j.Kind != "timeout" || errors.Is(err, ErrDone)) {
+							// Keep a submitted timeout until confirmation, not just CheckTx.
 							delete(w.ledger.Queue, id)
 							if err = w.ledger.save(); err != nil {
 								return err
