@@ -53,6 +53,8 @@ func Origin(raw string) (*url.URL, error) {
 // rehearsals can share a chain ID but never a database or checkpoint.
 func Allowed(slug, chain string) bool {
 	switch slug {
+	case "verona":
+		return chain == "xion-mainnet-1"
 	case "phoenix-1":
 		return chain == slug
 	case "pledge-1", "pledge-2", "pledge-3":

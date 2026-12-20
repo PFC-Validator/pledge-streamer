@@ -33,7 +33,7 @@ func Resolve(l store.Lane) (store.Lane, error) {
 		l.Slug = l.ChainID
 	}
 	if !archivefeed.Allowed(l.Slug, l.ChainID) {
-		return l, errors.New("expected matching --slug and --chain-id for phoenix-1, pledge-1, pledge-2 or pledge-3")
+		return l, errors.New("expected matching --slug and --chain-id for phoenix-1, pledge-1, pledge-2, pledge-3 or verona (xion-mainnet-1)")
 	}
 	if l.Incarnation < 1 || l.Incarnation > math.MaxInt32 || l.AnchorHeight < 1 || l.AnchorHeight > math.MaxInt32 {
 		return l, errors.New("expected a valid incarnation and verified archive anchor height")

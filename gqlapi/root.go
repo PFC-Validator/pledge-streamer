@@ -42,7 +42,7 @@ const objectSDL = `
 type TLARewards { height: Int!, asOf: String!, lunaUSD: String, theoreticalWeeklyLuna: String, theoreticalWeeklyUSD: String, observedWeeklyLuna: String, observedWeeklyUSD: String, claimedLuna: String, afterHeight: Int, throughHeight: Int, after: String, through: String, intervals: Int! }
 type TLALiquidity { thenNow: String!, current: String, earning: String, source: String!, asOf: String!, builtAt: String!, coverage: String!, digest: String!, gaps: [String!]!, estimates: String }
 type Block { height: Int!, hash: String!, time: String!, proposer: String!, txCount: Int!, header: String, lastCommit: String, blockResults: String, txs: [String!] }
-type Transaction { height: Int!, index: Int!, hash: String!, code: String!, gasWanted: String!, gasUsed: String!, blockTime: String, memo: String, rawTx: String, result: String, messages: [Message!], roles: [String!], cursor: String }
+type Transaction { height: Int!, index: Int!, hash: String!, code: String!, gasWanted: String!, gasUsed: String!, blockTime: String, memo: String, rawTx: String, result: String, veronaEvents: String, messages: [Message!], roles: [String!], cursor: String }
 type Message { index: Int!, typeUrl: String!, sender: String, contractAddress: String, body: String }
 type TransactionPage { items: [Transaction!]!, next: String! }
 type Attribute { key: String!, value: String! }

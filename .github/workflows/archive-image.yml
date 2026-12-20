@@ -1,0 +1,35 @@
+name: Archive API image
+on:
+  push:
+    branches: [main, codex/verona-activity]
+    paths: ['gqlapi/**', 'cmd/archive-api/**', 'cmd/archive-worker/**', '.github/workflows/archive-image.yml', 'cmd/archive-api/Dockerfile']
+permissions:
+  contents: read
+  packages: write
+jobs:
+  archive:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@v6
+        with:
+          go-version-file: go.mod
+      - name: Test archive and build Linux binaries
+        run: |
+          go test ./gqlapi ./archivefeed ./internal/archiveidentity ./cmd/archive-api ./cmd/archive-worker
+          mkdir -p "$RUNNER_TEMP/image"
+          CGO_ENABLED=0 go build -trimpath -o "$RUNNER_TEMP/image/" ./cmd/archive-api ./cmd/archive-worker
+          cp cmd/archive-api/Dockerfile "$RUNNER_TEMP/image/"
+      - uses: docker/login-action@v4
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - uses: docker/build-push-action@v7
+        with:
+          context: ${{ runner.temp }}/image
+          push: true
+          tags: ghcr.io/pfc-validator/pledge-streamer-archive:sha-${{ github.sha }}
+          labels: org.opencontainers.image.revision=${{ github.sha }}
