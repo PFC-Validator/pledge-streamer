@@ -72,8 +72,8 @@ func TestMixedAdmission(t *testing.T) {
 	ack.Hint.Kind = ibc.WriteAck
 	overflow := j
 	overflow.Hint.Sequence = "13"
-	dirty, err := l.enqueue([]Job{j, overflow, recv, ack})
-	require.True(t, dirty)
+	c, err := l.enqueue([]Job{j, overflow, recv, ack})
+	require.Len(t, c.Added, 3)
 	require.ErrorIs(t, err, errQueueFull)
 	require.Contains(t, l.Queue, recv.id())
 	require.Contains(t, l.Queue, ack.id())

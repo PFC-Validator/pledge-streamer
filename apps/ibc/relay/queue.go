@@ -41,16 +41,47 @@ func (l *ledger) timeoutLimit(channel string) int {
 	return maxJobs
 }
 
-func (l *ledger) depths() (map[string]int, map[string]int) {
-	counts := map[string]int{}
-	timeouts := map[string]int{}
-	for _, j := range l.Queue {
-		counts[j.Kind]++
-		if j.Kind == "timeout" {
-			timeouts[j.Hint.Src.Channel]++
-		}
+// The worker owns this derived index. Rebuild it from the durable queue
+// after replay. A healthy route need not scan a stalled route's open sends.
+type queueIndex struct {
+	byChannel map[string]map[string]struct{}
+	counts    map[string]int
+	timeouts  map[string]int
+}
+
+func localChannel(j Job) string {
+	if j.Kind == "recv" {
+		return j.Hint.Dst.Channel
 	}
-	return counts, timeouts
+	return j.Hint.Src.Channel
+}
+
+func (i *queueIndex) add(id string, j Job) {
+	ch := localChannel(j)
+	if i.byChannel[ch] == nil {
+		i.byChannel[ch] = make(map[string]struct{})
+	}
+	i.byChannel[ch][id] = struct{}{}
+	i.counts[j.Kind]++
+	if j.Kind == "timeout" {
+		i.timeouts[ch]++
+	}
+}
+
+func (i *queueIndex) remove(id string, j Job) {
+	ch := localChannel(j)
+	delete(i.byChannel[ch], id)
+	i.counts[j.Kind]--
+	if j.Kind == "timeout" {
+		i.timeouts[ch]--
+	}
+}
+
+func (l *ledger) reindex() {
+	l.index = queueIndex{byChannel: make(map[string]map[string]struct{}), counts: make(map[string]int), timeouts: make(map[string]int)}
+	for id, j := range l.Queue {
+		l.index.add(id, j)
+	}
 }
 
 // A rejected send must remain retryable even while other channels progress.
@@ -136,7 +167,7 @@ func (l *ledger) publishMetrics() {
 		return
 	}
 	var b strings.Builder
-	counts, depth := l.depths()
+	counts, depth := l.index.counts, l.index.timeouts
 	for _, kind := range []string{"recv", "ack", "timeout"} {
 		fmt.Fprintf(&b, "streamer_ibc_queue_depth{worker=%q,kind=%q} %d\n", l.Chain, kind, counts[kind])
 	}

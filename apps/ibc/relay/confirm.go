@@ -35,14 +35,15 @@ func (l *ledger) confirm(ctx context.Context, node blocks, tip int64) error {
 	start := int64(r.TimeoutHeight-tx.ValidBlocks) + 1
 	end := int64(r.TimeoutHeight)
 	record := func(o outcome) error {
+		c := change{ID: id, Outcome: &o}
 		l.Outcomes[id] = o
 		if o.Status == "committed" {
-			delete(l.Queue, id)
+			l.remove(&c, id)
 		}
 		l.Pending = ""
 		l.scanned = 0
 		slog.Info("relay outcome", "id", id, "hash", r.Hash, "status", o.Status, "height", o.Height, "code", o.Code)
-		return l.save()
+		return l.persist(c)
 	}
 	if r.Hash != "" {
 		for i := max(start, l.scanned+1); i <= min(tip, end); i++ {
@@ -86,11 +87,11 @@ var errQueueFull = errors.New("outstanding relay queue is full")
 
 // Persist new jobs as one batch. At capacity keep processing existing jobs
 // so a full queue can drain. Never evict an older open packet to make room.
-func (l *ledger) enqueue(todo []Job) (dirty bool, gap error) {
+func (l *ledger) enqueue(todo []Job) (c change, gap error) {
 	if len(todo) == 0 {
-		return false, nil
+		return c, nil
 	}
-	counts, timeouts := l.depths()
+	counts, timeouts := l.index.counts, l.index.timeouts
 	live := counts["recv"] + counts["ack"]
 	for _, j := range todo {
 		id := j.id()
@@ -106,7 +107,7 @@ func (l *ledger) enqueue(todo []Job) (dirty bool, gap error) {
 				gap = errQueueFull
 				continue
 			}
-			timeouts[channel]++
+			c.packetsDirty = true
 		} else {
 			if live >= maxJobs {
 				gap = errQueueFull
@@ -115,9 +116,10 @@ func (l *ledger) enqueue(todo []Job) (dirty bool, gap error) {
 			live++
 		}
 		l.Queue[id] = j
-		dirty = true
+		l.index.add(id, j)
+		c.Added = append(c.Added, j)
 	}
-	return dirty, gap
+	return c, gap
 }
 
 // Capture sends without waiting for peer availability. Remember only the
@@ -141,35 +143,33 @@ func (l *ledger) observeSends(routes []ibc.Route, local ibc.Snapshot) error {
 			}
 		}
 	}
-	dirty, gap := l.enqueue(todo)
+	c, gap := l.enqueue(todo)
 	if l.updateCoverage(todo, local, current) {
-		dirty = true
+		c.Coverage = l.Coverage
 	}
 	l.observed = current
-	if dirty {
-		if err := l.save(); err != nil {
-			return err
-		}
+	if err := l.persist(c); err != nil {
+		return err
 	}
 	return gap
 }
 
 // Keep outstanding hints across observer eviction and worker restarts.
 func (l *ledger) track(r ibc.Route, local, peer ibc.Snapshot, todo []Job) ([]Job, error) {
-	dirty, gap := l.enqueue(todo)
+	c, gap := l.enqueue(todo)
 	if l.settleRejected(r, peer) {
-		dirty = true
+		c.Coverage = l.Coverage
 	}
 	var result []Job
-	for id, j := range l.Queue {
+	for id := range l.index.byChannel[r.A.Channel] {
+		j := l.Queue[id]
 		if !matches(j, r.A, r.B) {
 			continue
 		}
 		_, spent := l.Attempts[id]
 		received := j.Kind == "timeout" && terminal(Job{"recv", j.Hint}, peer)
 		if terminal(j, local) || received || (spent && j.Kind != "timeout") {
-			delete(l.Queue, id)
-			dirty = true
+			l.remove(&c, id)
 			continue
 		}
 		// Retain the record across an ambiguous timeout broadcast, but
@@ -178,10 +178,8 @@ func (l *ledger) track(r ibc.Route, local, peer ibc.Snapshot, todo []Job) ([]Job
 			result = append(result, j)
 		}
 	}
-	if dirty {
-		if err := l.save(); err != nil {
-			return nil, err
-		}
+	if err := l.persist(c); err != nil {
+		return nil, err
 	}
 	return result, gap
 }

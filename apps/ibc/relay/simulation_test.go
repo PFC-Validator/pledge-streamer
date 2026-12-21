@@ -67,7 +67,7 @@ func (s *simSource) execute(msgs ...sdk.Msg) {
 	s.Coordinator.CommitBlock(s.TestChain)
 }
 func TestStreamerRoundTrip(t *testing.T) {
-	for _, depth := range []int{0, maxJobs} {
+	for _, depth := range []int{0, maxJobs - 2, maxJobs} {
 		t.Run(strconv.Itoa(depth), func(t *testing.T) { roundTrip(t, depth) })
 	}
 }
@@ -115,9 +115,10 @@ func roundTrip(t *testing.T, depth int) {
 			j := Job{"timeout", ibc.Event{Src: stalled.A, Dst: stalled.B, Height: 1, Kind: ibc.Send, Sequence: strconv.Itoa(i + 1)}}
 			l.Queue[j.id()] = j
 		}
+		l.reindex()
 		require.NoError(t, l.save())
 		// Feed one additional stalled send and let it leave the window.
-		if depth > 0 {
+		if depth == maxJobs {
 			extra := ibc.Event{Src: stalled.A, Dst: stalled.B, Height: 2, Kind: ibc.Send, Sequence: strconv.Itoa(depth + 1)}
 			require.ErrorIs(t, l.observeSends(routes, ibc.Snapshot{Events: []ibc.Event{extra}}), errQueueFull)
 			require.NoError(t, l.observeSends(routes, ibc.Snapshot{}))

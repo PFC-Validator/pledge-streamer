@@ -252,7 +252,8 @@ func (w *worker) attempt(ctx context.Context, r ibc.Route, j Job) error {
 		if result.TimeoutHeight != 0 {
 			l.Attempts[j.id()] = result
 		}
-		if saveErr := l.save(); saveErr != nil {
+		stored := l.Attempts[j.id()]
+		if saveErr := l.persist(change{ID: j.id(), Attempt: &stored}); saveErr != nil {
 			return saveErr
 		}
 	}
@@ -367,8 +368,9 @@ func (w *worker) loop(ctx context.Context) error {
 						state[id] = mark{time.Now(), true}
 						if w.ledger != nil && (j.Kind != "timeout" || errors.Is(err, ErrDone)) {
 							// Keep a submitted timeout until confirmation, not just CheckTx.
-							delete(w.ledger.Queue, id)
-							if err = w.ledger.save(); err != nil {
+							var c change
+							w.ledger.remove(&c, id)
+							if err = w.ledger.persist(c); err != nil {
 								return err
 							}
 						}
