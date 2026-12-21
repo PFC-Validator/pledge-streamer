@@ -14,7 +14,9 @@ Open **Dashboard** and choose **Chains** or **Routes**. Select a column to sort 
 
 Share a reader’s report at `/chains/<reader-slug>`. **Copy link** includes the window, scope, leg and sort order, for example `?window=6h&scope=contracts&leg=ack&sort=p50_ms`. Links show a rolling window. Receives count on the destination and ACKs on the source. Each software share includes unknown legs in its denominator. Timings compare observed packets and can reflect different traffic mixes.
 
-**Relay channels** covers measured Streamer endpoints on this chain. **Transfer ports** covers observed paths with two transfer ports, including transfers that invoke contracts through memos. **Contract ports** covers a `wasm.` port at either end, including mixed transfer and contract channels. Observing a channel does not enable signing. Discovery gaps limit these broader counts.
+**All channels** is the default. It lists both directions together, including channels where only the opposite leg was seen. Green rows identify configured Streamer relay endpoints. An unscored endpoint has no matched feed. Market share divides Streamer wins by all locally observed receives or ACKs across every port. Win rate uses only measured Streamer relay channels, including packets Streamer did not attempt. Both include unknown software. A dash means there is no denominator.
+
+Filters narrow the software and channel breakdown while the two headline figures remain chain-wide. **Relay** selects configured Streamer endpoints on this chain. **Transfers** covers observed paths with two transfer ports, including transfers that invoke contracts through memos. **Contracts** covers a `wasm.` port at either end, including mixed transfer and contract channels. Observing a channel does not enable signing. Discovery gaps limit these broader counts.
 
 Open **Leaderboard** to rank relayers by volume or latency. Each chain and route also has its own relayer leaderboard. Click a sequence number on a route to inspect receipt and acknowledgement independently.
 

@@ -65,7 +65,7 @@ export function results(scope, leg, sort, chain) {
     summary(scope, leg, rows, chain) +
     `<table class="compare-table">
     <caption class="compare-caption">Software by winning transaction memo. Choose a column to rank.</caption>
-    <thead><tr><th scope="col">Software</th>${head('count', chain?.contracts && leg==='receive' ? 'Receives' : title(leg))}<th scope="col">Share</th>${head('p50_ms', 'Median')}${head('p95_ms', 'P95')}<th scope="col">Timed</th></tr></thead>
+    <thead><tr><th scope="col">Software</th>${head('count', chain?.packets && leg==='receive' ? 'Receives' : title(leg))}<th scope="col">Share</th>${head('p50_ms', 'Median')}${head('p95_ms', 'P95')}<th scope="col">Timed</th></tr></thead>
     <tbody>${rows
       .map((r) => {
         const tone = softwareColor(r)

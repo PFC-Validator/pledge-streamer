@@ -319,6 +319,7 @@ func (a *Analytics) discovered(report *analyticsReport, begin, now int64, source
 				scope = chains[chain].Contracts
 			}
 			if signer == "" || signer == "!" {
+				chains[chain].Market.add("Unknown", ack, value)
 				if scope != nil {
 					scope.add("Unknown", ack, value)
 				}
@@ -328,6 +329,7 @@ func (a *Analytics) discovered(report *analyticsReport, begin, now int64, source
 			signers.add(chain, signer, ack, value)
 			chains[chain].signers.add(chain, signer, ack, value)
 			software := a.creditLeg(p, chain, signer, memo, "", evidence, ack, value, &report.attribution, &score.attribution, &chains[chain].attribution)
+			chains[chain].Market.add(software, ack, value)
 			if scope != nil {
 				scope.add(software, ack, value)
 			}

@@ -47,7 +47,10 @@ test('channel number alone does not establish contract or relay coverage', () =>
     [path],
   )
   assert.deepEqual(channelRows(data, 'a', 'ack', 'relay'), [])
-  assert.deepEqual(channelRows(data, 'a', 'receive', 'contracts'), [])
+  assert.deepEqual(
+    channelRows(data, 'a', 'receive', 'contracts').map((r) => r.count),
+    [0, 0],
+  )
   assert.deepEqual(
     channelRows(data, 'a', 'ack', 'contracts').map((r) => [r.count, r.relay]),
     [
@@ -61,7 +64,7 @@ test('missing coverage, untimed observations and unknown software stay visible',
   const contracts = { Unknown: { receive: { count: 6, samples: 0 } } }
   const html = chainReport(
     data,
-    { chain: 'b', contracts },
+    { chain: 'b', contracts, market: contracts },
     readReport('scope=contracts'),
     String,
     () => '/test',
@@ -78,4 +81,71 @@ test('missing coverage, untimed observations and unknown software stay visible',
   ])
     assert.ok(html.includes(part), part)
   assert.doesNotMatch(html, /NaN|undefined|Infinity/)
+})
+
+test('default shows all port pairs and counts only local legs across both directions', () => {
+  const reverse = {
+    ...path,
+    source: 'b',
+    destination: 'a',
+    source_channel: 'channel-2',
+    destination_channel: 'channel-1',
+    receive: { count: 20 },
+    ack: { count: 8 },
+  }
+  const all = { ...data, paths: [reverse, path] }
+  const recv = channelRows(all, 'b', 'receive', 'all')
+  assert.equal(recv.length, 4)
+  assert.equal(recv[0].count, 3)
+  assert.equal(recv.filter((r) => r.relay).length, 1)
+  assert.deepEqual(
+    channelRows(all, 'b', 'ack', 'all').map((r) => r.count),
+    [8, 0, 0, 0],
+  )
+  assert.equal(
+    channelRows(all, 'a', 'receive', 'all').some((r) => r.relay),
+    false,
+  )
+  const stats = (count) => ({ receive: { count, samples: 0 } })
+  const d = {
+    ...all,
+    relay_comparison: {
+      ...all.relay_comparison,
+      by_chain: { b: { Streamer: stats(2), Unknown: stats(1) } },
+    },
+  }
+  const r = { chain: 'b', market: { Streamer: stats(2), Unknown: stats(10) } }
+  for (const query of ['', 'scope=relay', 'scope=contracts']) {
+    const view = chainReport(
+      d,
+      r,
+      readReport(query),
+      String,
+      () => '/test',
+      () => true,
+      false,
+    )
+    assert.match(view, /Market share<\/span><strong>16.7%/)
+    assert.match(view, /Win rate<\/span><strong>66.7%/)
+    if (!query) {
+      assert.match(view, /All channels · 4/)
+      assert.match(view, /channel-report-row is-relay/)
+    }
+  }
+})
+
+test('a quiet configured channel has no win rate even when other channels have traffic', () => {
+  const r = { chain: 'b', market: { Unknown: { receive: { count: 2, samples: 0 } } } }
+  const view = chainReport(
+    data,
+    r,
+    readReport(''),
+    String,
+    () => '/test',
+    () => true,
+    false,
+  )
+  assert.match(view, /Market share<\/span><strong>0.0%/)
+  assert.match(view, /Win rate<\/span><strong>—/)
+  assert.match(view, /No relay receives/)
 })

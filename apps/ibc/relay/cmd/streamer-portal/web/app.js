@@ -279,7 +279,7 @@ function method() {
  <div><h3 class="gold">Round trip</h3><p>Send to acknowledgement on A for the same packet. Counted on A. The trend column shows round trips.</p></div>
  <p>Each leg counts when observed. Older winners recovered from retained race records count at estimated commit times. These estimates never contribute to latency samples. Only matched timestamps in order contribute to latency. A dash means no timed sample. P50 is the median and P95 is the 95th percentile. Each summary pools individual samples across the selected window.</p>
  <p>Operator rankings use exact chain and wallet matches from SmartStake and operator configuration. Active estimates group registered wallets first, then unlisted wallets with a single distinctive shared memo. Missing or generic memos and conflicting labels leave wallets separate. The memo leaderboard shows every label, so one wallet can appear in several rows. Software is inferred from memo text. Chain icons mark where wallets using each label signed receive or acknowledgement messages.</p>
- <p>Route arrows follow the send. The chain diagram counts distinct packets observed in each direction. Dots show direction. Dashed circles on the overview count partial routes per reader. Full coverage means both ends have readers. Reader status shows current freshness. Discovery adds observed routes to maps and route tables. Chain charts include discovered routes. The software comparison uses the listed Streamer relay channels. Network-wide rankings include all observed routes. Successful IBC messages identify wallets by packet coordinates and message index, even on partial routes. Software remains unknown without memo evidence. Overview latency and the packet explorer cover configured routes. Open a chain or route for timed sample counts. Signers appear only when Streamer can attribute a leg.</p></div>`,
+ <p>Route arrows follow the send. The chain diagram counts distinct packets observed in each direction. Dots show direction. Dashed circles on the overview count partial routes per reader. Full coverage means both ends have readers. Reader status shows current freshness. Discovery adds observed routes to maps and route tables. Chain charts include discovered routes. On chain pages, market share includes all observed ports. Win rate uses measured Streamer relay channels, even when Streamer did not attempt a packet. Both include unknown software. Network-wide rankings include all observed routes. Successful IBC messages identify wallets by packet coordinates and message index, even on partial routes. Software remains unknown without memo evidence. Overview latency and the packet explorer cover configured routes. Open a chain or route for timed sample counts. Signers appear only when Streamer can attribute a leg.</p></div>`,
   )
 }
 function discoveryGaps() {
@@ -460,9 +460,9 @@ function render(quiet = false) {
         true,
       )
   hideSource()
-  const expanded = quiet && $('#more-channels')?.open
+  const channelScroll = quiet && $('.channel-inventory')?.scrollTop
   $('#view').innerHTML = html
-  if (expanded && $('#more-channels')) $('#more-channels').open = true
+  if (channelScroll && $('.channel-inventory')) $('.channel-inventory').scrollTop = channelScroll
   if (form) wallet.bind(kind)
   draw()
   if (focus?.action)
@@ -530,6 +530,12 @@ document.addEventListener('click', (e) => {
       period = val
       page = 0
       return update()
+    case 'all-channels': {
+      const list = $('.channel-inventory')
+      list.focus({ preventScroll: true })
+      list.closest('.report-details').scrollIntoView({ block: 'start' })
+      return
+    }
     case 'copy-report': {
       const url = new URL(reportURL(feed(route()[1]).slug,compare,period),location.origin).href
       navigator.clipboard?.writeText(url).then(()=>toast('Report link copied')).catch(()=>open('Share report','<p class="detail">'+esc(url)+'</p>'))
