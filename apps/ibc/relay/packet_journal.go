@@ -172,7 +172,7 @@ func savePacket(ctx context.Context, path string, local Source, j Job) error {
 	if h.RevisionHeight < uint64(e.Height) {
 		return ErrWait
 	}
-	value, err := read(ctx, local, host.PacketCommitmentKey("transfer", e.Src.Channel, p.Sequence), int64(h.RevisionHeight))
+	value, err := read(ctx, local, host.PacketCommitmentKey(e.Src.PortID(), e.Src.Channel, p.Sequence), int64(h.RevisionHeight))
 	if err != nil {
 		return err
 	}
@@ -231,7 +231,7 @@ func (l *ledger) loadPacket(j Job) (channel.Packet, error) {
 	if err != nil || len(raw) > maxPacketRecord || p.Unmarshal(raw) != nil ||
 		len(p.Data) > 65536 || p.ValidateBasic() != nil ||
 		strconv.FormatUint(p.Sequence, 10) != e.Sequence ||
-		p.SourcePort != "transfer" || p.DestinationPort != "transfer" ||
+		!e.Src.ValidPort() || !e.Dst.ValidPort() || p.SourcePort != e.Src.PortID() || p.DestinationPort != e.Dst.PortID() ||
 		p.SourceChannel != e.Src.Channel || p.DestinationChannel != e.Dst.Channel {
 		return channel.Packet{}, errors.New("invalid timeout packet record")
 	}

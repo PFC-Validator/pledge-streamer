@@ -20,6 +20,10 @@ type relayChannel struct {
 func (a *Analytics) setRelayChannels(channels []relayChannel) error {
 	seen := map[ibc.End]bool{}
 	for _, c := range channels {
+		if c.A.PortID() != "transfer" || c.B.PortID() != "transfer" {
+			return errors.New("relay comparison requires transfer ports")
+		}
+		c.A.Port, c.B.Port = "", ""
 		if c.StartA < 0 || c.StartB < 0 || !a.valid(keyOf(c.A, c.B, "1")) || seen[c.A] || seen[c.B] ||
 			(c.RelayOn != "" && c.RelayOn != c.A.Chain && c.RelayOn != c.B.Chain) {
 			return errors.New("invalid or repeated relay comparison endpoint")

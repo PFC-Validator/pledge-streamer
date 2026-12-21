@@ -289,6 +289,9 @@ type raceInput struct {
 // height. An attempt, simulation or fee payment does not establish a winner.
 func (a *Analytics) race(in raceInput) {
 	for _, r := range in.Rows {
+		if r.Source.PortID() != "transfer" || r.Destination.PortID() != "transfer" {
+			continue
+		}
 		k := keyOf(r.Source, r.Destination, r.Sequence)
 		v, ok := a.history[k]
 		w := r.Winner
@@ -407,6 +410,14 @@ func (a *Analytics) ingest(s ibc.Snapshot, h *feedHealth, now int64) string {
 	h.Evicted = s.Evicted
 	for _, ev := range s.Events {
 		if ev.Seen <= now-retentionMS {
+			continue
+		}
+		// Contract ports belong to port-aware discovery, even when an
+		// observer now emits them as configured relay hints.
+		if ev.Src.PortID() != "transfer" || ev.Dst.PortID() != "transfer" {
+			if a.discovery.packets != nil && ev.Src.ValidPort() && ev.Dst.ValidPort() {
+				a.pairedEvent(s.Chain, ev)
+			}
 			continue
 		}
 		k := keyOf(ev.Src, ev.Dst, ev.Sequence)

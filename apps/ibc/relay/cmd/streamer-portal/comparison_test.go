@@ -90,3 +90,22 @@ func TestRelayGapsAreInformational(t *testing.T) {
 	require.NoError(t, a.setRelayChannels([]relayChannel{{Route: ibc.Route{A: ibc.End{Chain: "b", Channel: g.Remote}, B: ibc.End{Chain: "a", Channel: g.Channel}}}}))
 	require.Error(t, a.setRelayGaps([]relayGap{g}))
 }
+
+func TestContractHintRemainsSeparateFromTransferHistory(t *testing.T) {
+	a, err := NewAnalytics([]Feed{{Chain: "a"}, {Chain: "b"}}, "")
+	require.NoError(t, err)
+	r := ibc.Route{A: ibc.End{Chain: "a", Channel: "channel-26", Port: "wasm.terra1e0mrzy8077druuu42vs0hu7ugguade0cj65dgtauyaw4gsl4kv0qtdf2au"}, B: ibc.End{Chain: "b", Channel: "channel-341"}}
+	require.Error(t, a.setRelayChannels([]relayChannel{{Route: r}}))
+	require.NoError(t, a.setCounterparties(nil))
+	require.NoError(t, a.loadDiscovery())
+	h := a.health["a"]
+	e := ibc.Event{Kind: ibc.Send, Src: r.A, Dst: r.B, Sequence: "8", Seen: 100, Height: 1}
+	s := ibc.Snapshot{Chain: "a", Blocks: []ibc.Clock{{Height: 1, Seen: 100}}, Events: []ibc.Event{e}}
+	require.Equal(t, "fresh", a.ingest(s, &h, 100))
+	require.Empty(t, a.history)
+	require.Len(t, a.discovery.packets, 1)
+	for path := range a.discovery.packets {
+		require.Equal(t, r.A.Port, path.SourcePort)
+		require.Equal(t, "transfer", path.DestinationPort)
+	}
+}

@@ -1,6 +1,6 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { flowURL, channelRows, readReport, reportURL, chainReport, chainLinks } from './web/chain-report.js'
+import { operationPanel, flowURL, channelRows, readReport, reportURL, chainReport, chainLinks } from './web/chain-report.js'
 
 const path = {
   source: 'a',
@@ -259,4 +259,17 @@ test('flow links use the destination reader slug and keep remote peers on the da
   assert.equal(flowURL(f, f.chain, '6h', 'partial'), '/chains/verona?window=6h#chain/xion-mainnet-1/partial')
   assert.equal(flowURL(f, f.chain, '1h', 'peer', 'a/b'), '/chains/verona?window=1h#chain/xion-mainnet-1/peer/a%2Fb')
   assert.equal(flowURL(null, 'remote-1', '24h'), '/#chain/remote-1')
+})
+
+test('batch observations separate unavailable positions from zero and never average chain medians', () => {
+  const c = {receive:{count:3}, ack:{count:1}, timeouts:1, operations:{
+    indexed_legs:0, batches:0, streamer_batches:0, batched_legs:0, timeout_age:{samples:1,p50_ms:1600}
+  }}
+  assert.equal(operationPanel([{}]), '')
+  assert.match(operationPanel([c]), /No transaction positions/)
+  c.operations.indexed_legs = 2
+  assert.match(operationPanel([c]), /Observed batches<\/span><b>0/)
+  assert.match(operationPanel([c]), /Median 1.6s/)
+  assert.match(operationPanel([c,c]), /4 of 8 legs located/)
+  assert.doesNotMatch(operationPanel([c,c]), /Median/)
 })

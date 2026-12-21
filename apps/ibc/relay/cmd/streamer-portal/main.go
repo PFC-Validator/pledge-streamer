@@ -82,6 +82,9 @@ func portal(ctx context.Context, c portalConfig, demo bool) (http.Handler, error
 		if len(c.Routes) > 0 {
 			var paths []ibc.Route
 			for _, r := range c.Routes {
+				if r.A.PortID() != "transfer" || r.B.PortID() != "transfer" {
+					return nil, errors.New("portal wallet routes must use transfer ports")
+				}
 				if !ids[r.A.Chain] || !ids[r.B.Chain] {
 					return nil, errors.New("unknown route endpoint")
 				}

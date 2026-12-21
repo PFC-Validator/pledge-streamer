@@ -189,6 +189,7 @@ type pathScore struct {
 	signers  signerIndex
 }
 type chainScore struct {
+	Operations    operationStats `json:"operations"`
 	Market        softwareTotals `json:"market"`
 	Contracts     softwareTotals `json:"contracts"`
 	Transfers     softwareTotals `json:"transfers"`
@@ -309,6 +310,9 @@ func (a *Analytics) report(now, window int64, source, destination string) analyt
 			}
 		}
 		record(p.Send, p.Source, func(s *stats) { s.Sent++ })
+		if p.Timeout > begin && p.Timeout > 0 && p.Timeout <= now {
+			chains[p.Source].Operations.TimeoutAge.add(elapsed(p.Send, p.Timeout))
+		}
 		record(p.Timeout, p.Source, func(s *stats) { s.Timeouts++ })
 		record(p.Recv, p.Destination, func(s *stats) { s.Receive.add(p.Receive) })
 		record(p.Acknowledged, p.Source, func(s *stats) {
@@ -331,6 +335,11 @@ func (a *Analytics) report(now, window int64, source, destination string) analyt
 			path.signers.add(chain, signer, ack, value)
 			chains[chain].signers.add(chain, signer, ack, value)
 			software := a.creditLeg(discoveredPath{packetPath: p.packetPath}, chain, signer, memo, sample, evidence, ack, value, &report.attribution, &path.attribution, &chains[chain].attribution)
+			if ack {
+				chains[chain].Operations.index(p.AckHeight, p.AckPosition, software)
+			} else {
+				chains[chain].Operations.index(p.RecvHeight, p.RecvPosition, software)
+			}
 			chains[chain].Market.add(software, ack, value)
 			chains[chain].Transfers.add(software, ack, value)
 			report.Comparison.add(p.packetPath, chain, software, ack, value, at)
@@ -343,6 +352,7 @@ func (a *Analytics) report(now, window int64, source, destination string) analyt
 	report.Total = total.stats
 	report.Series = total.Series
 	for _, row := range report.Chains {
+		row.Operations.finish()
 		row.Market.finish()
 		row.Transfers.finish()
 		row.Contracts.finish()
@@ -461,6 +471,7 @@ func (r analyticsReport) metrics() []byte {
 		}
 	}
 	for _, c := range r.Chains {
+		b.WriteString(c.Operations.metrics(c.Chain))
 		var recv, ack int
 		for _, row := range c.Relayers {
 			recv += row.Receive.Count

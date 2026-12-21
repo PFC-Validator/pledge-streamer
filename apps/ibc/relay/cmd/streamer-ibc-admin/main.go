@@ -236,7 +236,7 @@ func validate(c config) error {
 		}
 	}
 	for _, r := range c.Routes {
-		if !ids[r.A.Chain] || !ids[r.B.Chain] || c.net(r.A.Chain).Testnet != c.net(r.B.Chain).Testnet {
+		if r.A.PortID() != "transfer" || r.B.PortID() != "transfer" || !ids[r.A.Chain] || !ids[r.B.Chain] || c.net(r.A.Chain).Testnet != c.net(r.B.Chain).Testnet {
 			return bad
 		}
 	}

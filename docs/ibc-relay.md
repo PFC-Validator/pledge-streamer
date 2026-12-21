@@ -1,4 +1,4 @@
-# Peer-to-peer ICS-20 relay
+# Peer-to-peer classic IBC relay
 
 Each chain has one Go worker beside its non-voting Streamer. A worker follows committed packet events from its own reader and from the two other workers. It only submits to its **local** chain. No coordinator, operator dashboard, public RPC, general WebSocket or shared transaction signer participates in the data path.
 
@@ -14,11 +14,17 @@ flowchart LR
 
 ## Packet lifecycle
 
-1. The destination worker sees a source send on the [observer](ibc.md) feed. It loads the original committed block results, recovers exact packet bytes and checks both channel ends and locally outstanding state. Both ends must be open, unordered, single-hop transfer ports on zero-delay connections.
+1. The destination worker sees a source send on the [observer](ibc.md) feed. It loads the original committed block results, recovers exact packet bytes and checks both channel ends and locally outstanding state. Both ends must be open, unordered and single-hop on zero-delay connections. Both port IDs must match the configured route and its counterparty. A transfer endpoint requires version `ics20-1`. A contract endpoint requires a nonempty negotiated version.
 2. At source header H the worker requests the store proof at H-1. It obtains the trusted client and consensus state from the local chain. It verifies source headers, validator sets and time bounds, bisecting a long update if validator overlap is insufficient. It verifies the ICS-23 proof against that root before constructing a receive message.
 3. The local worker prepends any needed Tendermint client updates to the packet transaction. In live mode it simulates twice, including with the quoted fee, and rejects non-success and redundant packet responses. The configured local signer receives a direct SignDoc. The worker verifies the signature before local CheckTx.
 4. The original source worker watches the destination for a write acknowledgement and relays that proof back. This also handles error acknowledgements. An expired send requires a verified destination height or timestamp and a receipt non-membership proof. Timeout-on-close and ordered channels are outside this version.
 5. Mempool acceptance is recorded separately from inclusion. The worker looks for the exact transaction hash and execution code in committed local blocks, serializing a single account until inclusion or expiry. Other relayers may win a race after simulation. A committed failure can still consume fees.
+
+## Contract ports
+
+The worker prepares receives, acknowledgements and timeouts for explicitly configured CosmWasm ports. It carries the original opaque packet and acknowledgement bytes. A contract can write its acknowledgement asynchronously. A receive receipt prevents a timeout even before that write. An ICS-20 transfer with a contract memo still uses transfer ports.
+
+Use the same [endpoint definitions](ibc.md) for the observer and worker. Existing transfer routes need no changes. The portal wallet and channel administration tools remain transfer-only. Signing policy must separately authorize each exact route. Test both directions without signing first.
 
 ## Build and network configuration
 
