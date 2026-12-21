@@ -197,6 +197,7 @@ type chainScore struct {
 	rollup
 }
 type analyticsReport struct {
+	Comparison         *relayComparison   `json:"relay_comparison,omitempty"`
 	Discovered         []*discoveredScore `json:"discovered"`
 	DiscoveryTruncated bool               `json:"discovery_truncated"`
 	attribution
@@ -218,6 +219,9 @@ func (a *Analytics) report(now, window int64, source, destination string) analyt
 	begin := now - window
 	width := window / bucketCount
 	report := analyticsReport{Generated: now, Window: window, Packets: []packet{}, Paths: []*pathScore{}, Chains: []*chainScore{}, Feeds: []feedHealth{}}
+	if source == "" && destination == "" {
+		report.Comparison = a.comparison()
+	}
 	var total rollup
 	total.init(begin, width)
 	chains := map[string]*chainScore{}
@@ -311,17 +315,23 @@ func (a *Analytics) report(now, window int64, source, destination string) analyt
 			}
 		})
 		credit := func(at int64, chain, signer, memo, sample, evidence string, ack bool, value *int64) {
-			if at <= begin || at <= 0 || signer == "" {
+			if at <= begin || at <= 0 || at > now {
+				return
+			}
+			if signer == "" {
+				report.Comparison.add(p.packetPath, chain, "Unknown", ack, value)
 				return
 			}
 			signers.add(chain, signer, ack, value)
 			path.signers.add(chain, signer, ack, value)
 			chains[chain].signers.add(chain, signer, ack, value)
-			a.creditLeg(discoveredPath{packetPath: p.packetPath}, chain, signer, memo, sample, evidence, ack, value, &report.attribution, &path.attribution, &chains[chain].attribution)
+			software := a.creditLeg(discoveredPath{packetPath: p.packetPath}, chain, signer, memo, sample, evidence, ack, value, &report.attribution, &path.attribution, &chains[chain].attribution)
+			report.Comparison.add(p.packetPath, chain, software, ack, value)
 		}
 		credit(p.Recv, p.Destination, p.RecvSigner, p.RecvMemo, p.RecvSample, p.RecvEvidence, false, p.Receive)
 		credit(p.Acknowledged, p.Source, p.AckSigner, p.AckMemo, p.AckSample, p.AckEvidence, true, p.Ack)
 	}
+	report.Comparison.finish()
 	total.finish()
 	report.Total = total.stats
 	report.Series = total.Series
@@ -455,7 +465,7 @@ func (r analyticsReport) metrics() []byte {
 	return b.Bytes()
 }
 
-func (a *Analytics) creditLeg(path discoveredPath, chain, signer, memo, sample, evidence string, ack bool, value *int64, boards ...*attribution) {
+func (a *Analytics) creditLeg(path discoveredPath, chain, signer, memo, sample, evidence string, ack bool, value *int64, boards ...*attribution) string {
 	key, software, generic := classifyMemo(chain, signer, memo)
 	for _, board := range boards {
 		board.creditOperator(a.owners, walletID{chain, signer}, ack, value)
@@ -477,4 +487,5 @@ func (a *Analytics) creditLeg(path discoveredPath, chain, signer, memo, sample, 
 			sw.Recovered++
 		}
 	}
+	return software
 }

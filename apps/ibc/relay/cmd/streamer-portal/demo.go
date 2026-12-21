@@ -17,6 +17,9 @@ func demoConfig() portalConfig {
 	for _, p := range [][4]int{{0, 251, 1, 1}, {0, 88, 2, 1}, {0, 122, 3, 8}, {1, 3, 2, 16}, {1, 255, 3, 151}, {2, 23, 3, 88}} {
 		c.Routes = append(c.Routes, ibc.Route{A: ibc.End{Chain: c.Chains[p[0]].ID, Channel: "channel-" + strconv.Itoa(p[1])}, B: ibc.End{Chain: c.Chains[p[2]].ID, Channel: "channel-" + strconv.Itoa(p[3])}})
 	}
+	for _, i := range []int{2, 3} {
+		c.RelayChannels = append(c.RelayChannels, relayChannel{Route: c.Routes[i]})
+	}
 	return c
 }
 

@@ -58,6 +58,8 @@ type portalState struct {
 	Dropped  int64
 }
 type Analytics struct {
+	relayChannels []relayChannel
+
 	memoStats    map[string]memoTotals
 	memoSlots    chan struct{}
 	owners       directory
