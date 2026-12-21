@@ -46,3 +46,34 @@ func TestCacheLastGood(t *testing.T) {
 		t.Fatal("bad refresh displaced validated data")
 	}
 }
+
+func TestLinkedNextDayCapture(t *testing.T) {
+	const capture = "2026-12-14T11:01:02.345Z"
+	const build = "2026-12-14T11:01:05.987Z"
+	raw := strings.Replace(sample, `"builtAt":"2026-12-13T00:00:00Z"`, `"builtAt":"`+build+`","holders":{"read_at":"`+capture+`"}`, 1)
+	raw = strings.Replace(raw, `"capturedAt":"2026-12-13T00:00:00Z"`, `"capturedAt":"`+capture+`"`, 1)
+	var b Bundle
+	if err := json.Unmarshal([]byte(raw), &b); err != nil {
+		t.Fatal(err)
+	}
+	b.Earning = json.RawMessage(`{"schemaVersion":1,"builtAt":"` + build + `","as_of":"2026-12-14","since":"2026-12-10","accounts":{}}`)
+	v, err := b.Validate()
+	if err != nil || v.AsOf != "2026-12-13" || v.Estimates != nil || v.Current == nil || v.Earning == nil || len(v.Gaps) != 2 || !strings.Contains(v.Gaps[0], "2026-12-14") {
+		t.Fatal(v, err)
+	}
+	replace := func(r json.RawMessage, from, to string) json.RawMessage {
+		return json.RawMessage(strings.ReplaceAll(string(r), from, to))
+	}
+	for name, bad := range map[string]Bundle{
+		"capture":    {replace(b.ThenNow, capture, build), b.Current, b.Earning},
+		"build":      {b.ThenNow, b.Current, replace(b.Earning, build, capture)},
+		"no earning": {b.ThenNow, b.Current, nil},
+		"date":       {b.ThenNow, b.Current, replace(b.Earning, "2026-12-14\"", "2026-12-13\"")},
+		"units":      {b.ThenNow, replace(b.Current, `"50"`, `"101"`), b.Earning},
+		"two days":   {replace(b.ThenNow, "2026-12-13", "2026-12-12"), b.Current, b.Earning},
+	} {
+		if _, err := bad.Validate(); err == nil {
+			t.Error(name)
+		}
+	}
+}
