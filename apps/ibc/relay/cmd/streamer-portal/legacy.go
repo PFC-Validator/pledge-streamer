@@ -109,6 +109,19 @@ func (a *Analytics) legacyJobs(chain string, now int64) []legacyJob {
 // ordinarily observe H near the block time at H+1. Confirm packet identity
 // independently even when the clocks happen to match exactly.
 func (j legacyJob) locate(chain string, read func(string, int64) []byte) (int64, map[legKey]string) {
+	match := func(h int64) (map[legKey]string, bool) {
+		winners, ok := outcomeSigners(read("block_results", h), h)
+		if !ok {
+			return nil, false
+		}
+		exact := map[legKey]string{}
+		for k := range j.keys {
+			if winners[k] != "" {
+				exact[k] = winners[k]
+			}
+		}
+		return exact, true
+	}
 	h := j.guess
 	tried := map[int64]bool{}
 	var closest, distance int64
@@ -118,15 +131,9 @@ func (j legacyJob) locate(chain string, read func(string, int64) []byte) (int64,
 			break
 		}
 		tried[h] = true
-		w, ok := outcomeSigners(read("block_results", h), h)
+		exact, ok := match(h)
 		if !ok {
 			return 0, nil
-		}
-		exact := map[legKey]string{}
-		for k := range j.keys {
-			if w[k] != "" {
-				exact[k] = w[k]
-			}
 		}
 		if len(exact) > 0 {
 			return h, exact
@@ -179,21 +186,19 @@ func (j legacyJob) locate(chain string, read func(string, int64) []byte) (int64,
 	}
 	// Local arrival times can be several blocks late. Clocks only pick
 	// candidates. Never assign a signer from proximity.
-	for radius := int64(1); radius <= 6 && closest > 0; radius++ {
+	// Six blocks on a fast chain can cover less than one poll interval.
+	// Allow up to eight seconds of delivery lag, capped at sixteen blocks.
+	// A delayed arrival can only move the estimate forward.
+	lookback := int64(6)
+	if j.period >= 50 {
+		lookback = max(lookback, min(16, int64(math.Ceil(8000/j.period))))
+	}
+	for radius := int64(1); radius <= lookback && closest > 0; radius++ {
 		for _, candidate := range []int64{closest - radius, closest + radius} {
-			if candidate <= 0 || tried[candidate] {
+			if candidate <= 0 || tried[candidate] || (radius > 6 && candidate > closest) {
 				continue
 			}
-			w, ok := outcomeSigners(read("block_results", candidate), candidate)
-			if !ok {
-				continue
-			}
-			exact := map[legKey]string{}
-			for k := range j.keys {
-				if w[k] != "" {
-					exact[k] = w[k]
-				}
-			}
+			exact, _ := match(candidate)
 			if len(exact) > 0 {
 				return candidate, exact
 			}
