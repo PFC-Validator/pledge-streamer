@@ -59,6 +59,7 @@ type portalState struct {
 }
 type Analytics struct {
 	relayChannels []relayChannel
+	relayGaps     []relayGap
 
 	memoStats    map[string]memoTotals
 	memoSlots    chan struct{}

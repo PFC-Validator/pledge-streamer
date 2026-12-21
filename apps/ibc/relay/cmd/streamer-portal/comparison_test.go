@@ -71,3 +71,22 @@ func TestDiscoveredRelayStartsPerEnd(t *testing.T) {
 	require.Equal(t, 0, r.Comparison.All["Unknown"].Receive.Count)
 	require.Equal(t, 1, r.Comparison.All["Unknown"].Ack.Count)
 }
+
+func TestRelayGapsAreInformational(t *testing.T) {
+	a, err := NewAnalytics([]Feed{{Chain: "a"}, {Chain: "b"}}, "")
+	require.NoError(t, err)
+	g := relayGap{Chain: "a", Peer: "b", Checked: "2026-12-21", Reason: "expired_client", Client: "07-tendermint-49", Channel: "channel-23", Remote: "channel-88"}
+	require.NoError(t, a.setRelayGaps([]relayGap{g}))
+	b := a.comparison()
+	require.Equal(t, []relayGap{g}, b.Gaps)
+	require.Empty(t, b.Channels)
+	require.Empty(t, b.ByChain)
+	require.Empty(t, b.paths)
+	bad := g
+	bad.Reason = "no_channel"
+	require.Error(t, a.setRelayGaps([]relayGap{bad}))
+	bad.Channel, bad.Remote, bad.Client = "", "", ""
+	require.NoError(t, a.setRelayGaps([]relayGap{bad}))
+	require.NoError(t, a.setRelayChannels([]relayChannel{{Route: ibc.Route{A: ibc.End{Chain: "b", Channel: g.Remote}, B: ibc.End{Chain: "a", Channel: g.Channel}}}}))
+	require.Error(t, a.setRelayGaps([]relayGap{g}))
+}

@@ -159,3 +159,74 @@ test('relay filter uses the activation window and market keeps the full history'
   assert.deepEqual([r.count, r.won], [1, 1])
   assert.equal(channelRows(d, 'b', 'receive', 'all')[0].count, 3)
 })
+
+test('an idle relay stays visible at each signing end without a path URL or a win rate', () => {
+  const d = {
+    ...data,
+    paths: [],
+    discovered: [],
+    relay_comparison: { channels: [{ ...pair, relay_on: '' }], by_chain: { a: {}, b: {} } },
+  }
+  for (const id of ['a', 'b']) {
+    for (const leg of ['receive', 'ack']) {
+      for (const scope of ['all', 'relay', 'transfers']) {
+        const rows = channelRows(d, id, leg, scope)
+        assert.equal(rows.length, 1)
+        const [row] = rows
+        assert.equal(row.channel, pair[id].channel)
+        assert.equal(row.other, pair[row.peer].channel)
+        assert.equal(row.relay, true)
+        assert.equal(row.p, null)
+        const html = chainReport(
+          d, { chain: id }, { scope, leg }, String,
+          () => assert.fail('no path to link to'), () => true, false,
+        )
+        assert.match(html, /channel-report-row is-relay/)
+        assert.match(html, /Win rate<\/span><strong>—/)
+        assert.match(html, leg === 'ack' ? /No ACKs/ : /No receives/)
+        assert.doesNotMatch(html, /0 \/ 0|0\.0%|Full coverage|class="pulse"/)
+      }
+      assert.deepEqual(channelRows(d, id, leg, 'contracts'), [])
+    }
+  }
+})
+
+test('missing feeds, one-sided signing and unrelated contract paths stay distinct', () => {
+  const d = {
+    ...data,
+    paths: [],
+    discovered: [data.discovered[1]],
+    relay_comparison: { channels: [{ ...pair, measured: false }] },
+  }
+  assert.equal(channelRows(d, 'a', 'ack', 'all').length, 1)
+  assert.deepEqual(channelRows(d, 'a', 'ack', 'relay'), [])
+  assert.deepEqual(channelRows(d, 'b', 'receive', 'all').map((r) => r.relay), [true, false])
+  const html = chainReport(d, { chain: 'b' }, readReport('scope=relay'), String, String, () => true, false)
+  assert.match(html, /No feed/)
+  assert.match(html, /Relay · unscored/)
+  const [row] = channelRows(data, 'b', 'ack', 'relay')
+  assert.equal(row.p, path)
+  assert.equal(row.count, 0)
+})
+
+test('peer checks show the affected end and local channel first, outside the signing totals', () => {
+  const d = {
+    ...data,
+    relay_comparison: {
+      ...data.relay_comparison,
+      gaps: [
+        {
+          chain: 'c', peer: 'b', channel: 'channel-23', remote_channel: 'channel-88',
+          client: '07-tendermint-49', reason: 'expired_client', checked_on: '2026-12-21',
+        },
+        { chain: 'd', peer: 'b', reason: 'no_channel', checked_on: '2026-12-21' },
+      ],
+    },
+  }
+  const html = chainReport(d, { chain: 'b' }, readReport('scope=relay'), String, String, () => true, false)
+  assert.match(html, /channel-88 ↔ channel-23 · Expired client <bdi>07-tendermint-49<\/bdi> on c/)
+  assert.match(html, /Checked 2026-12-21/)
+  assert.match(html, /No direct transfer channel found/)
+  assert.match(html, /Relay channels · 1/)
+  assert.equal(channelRows(d, 'b', 'ack', 'relay').length, 1)
+})
