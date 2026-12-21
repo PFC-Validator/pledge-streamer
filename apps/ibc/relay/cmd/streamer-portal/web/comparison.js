@@ -156,7 +156,7 @@ export function relayBoard(d, state, name, fresh) {
     state,
     controls,
     message,
-    '<p>Software comes from transaction memos. The comparison uses the busiest identified alternative with timed wins on the selected channels.</p>',
+    '<p>Relay counts start when each endpoint was enabled. Software comes from transaction memos. The comparison uses the busiest identified alternative with timed wins on the selected channels.</p>',
   )
 }
 

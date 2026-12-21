@@ -47,3 +47,27 @@ func TestComparisonScope(t *testing.T) {
 	require.Equal(t, 510, one["Hermes"].Ack.Count)
 	require.Nil(t, one["Unknown"])
 }
+
+func TestDiscoveredRelayStartsPerEnd(t *testing.T) {
+	a, e := NewAnalytics([]Feed{{Chain: "a", Slug: "a", Mode: "embedded"}, {Chain: "b", Slug: "b", Mode: "verified external"}}, "")
+	require.NoError(t, e)
+	route := ibc.Route{A: ibc.End{Chain: "a", Channel: "channel-1"}, B: ibc.End{Chain: "b", Channel: "channel-2"}}
+	require.NoError(t, a.setRelayChannels([]relayChannel{{Route: route, StartA: 4000, StartB: 5000}}))
+	require.NoError(t, a.setCounterparties([]counterparty{{Local: "a", Channel: route.A.Channel, Remote: "b", RemoteChannel: route.B.Channel}}))
+	p := discoveredPath{packetPath: keyOf(route.A, route.B, "").packetPath, SourcePort: "transfer", DestinationPort: "transfer"}
+	a.discovery.packets[p] = map[uint64]packetTimes{1: {Recv: 3100, Ack: 4100}, 2: {Recv: 5000, RecvSigner: "abc", RecvMemo: "Streamer"}}
+	p.SourcePort = "wasm.other"
+	a.discovery.packets[p] = map[uint64]packetTimes{3: {Recv: 6100}}
+	for _, id := range []string{"a", "b"} {
+		require.False(t, a.report(8000, 8000, "", "").Comparison.Channels[0].Measured)
+		h := a.health[id]
+		h.discoveryHealth.Height = 2
+		a.health[id] = h
+	}
+	r := a.report(8000, 8000, "", "")
+	require.True(t, r.Comparison.Channels[0].Measured)
+	require.Equal(t, 3, r.Chains[1].Receive.Count)
+	require.Equal(t, 1, r.Comparison.ByChain["b"]["Streamer"].Receive.Count)
+	require.Equal(t, 0, r.Comparison.All["Unknown"].Receive.Count)
+	require.Equal(t, 1, r.Comparison.All["Unknown"].Ack.Count)
+}

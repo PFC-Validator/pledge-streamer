@@ -324,7 +324,7 @@ func (a *Analytics) report(now, window int64, source, destination string) analyt
 			if signer == "" {
 				chains[chain].Market.add("Unknown", ack, value)
 				chains[chain].Transfers.add("Unknown", ack, value)
-				report.Comparison.add(p.packetPath, chain, "Unknown", ack, value)
+				report.Comparison.add(p.packetPath, chain, "Unknown", ack, value, at)
 				return
 			}
 			signers.add(chain, signer, ack, value)
@@ -333,7 +333,7 @@ func (a *Analytics) report(now, window int64, source, destination string) analyt
 			software := a.creditLeg(discoveredPath{packetPath: p.packetPath}, chain, signer, memo, sample, evidence, ack, value, &report.attribution, &path.attribution, &chains[chain].attribution)
 			chains[chain].Market.add(software, ack, value)
 			chains[chain].Transfers.add(software, ack, value)
-			report.Comparison.add(p.packetPath, chain, software, ack, value)
+			report.Comparison.add(p.packetPath, chain, software, ack, value, at)
 		}
 		credit(p.Recv, p.Destination, p.RecvSigner, p.RecvMemo, p.RecvSample, p.RecvEvidence, false, p.Receive)
 		credit(p.Acknowledged, p.Source, p.AckSigner, p.AckMemo, p.AckSample, p.AckEvidence, true, p.Ack)

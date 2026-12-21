@@ -58,8 +58,14 @@ export function channelRows(d, chain, leg, scope) {
       const key = JSON.stringify([port, channel, peer, otherPort, other])
       const matches = local === wanted
       if (!matches && rows.has(key)) continue
-      const count = matches ? p[leg].count : 0
-      const won = matches ? (p.software || []).find((s) => s.software === 'Streamer')?.[leg].count || 0 : 0
+      const eligible =
+        scope === 'relay' && pair?.measured && (p.source === pair.a.chain ? pair.forward : pair.reverse)
+      const count = matches ? (eligible ? totals(eligible, leg) : p[leg].count) : 0
+      const won = matches
+        ? (eligible
+            ? eligible.Streamer?.[leg].count
+            : (p.software || []).find((s) => s.software === 'Streamer')?.[leg].count) || 0
+        : 0
       rows.set(key, {
         p,
         peer,
@@ -221,7 +227,7 @@ export function chainReport(d, r, state, name, href, fresh, paused) {
     <div class="scope-caption"><b>${labels[scopeName]} · ${fmt(n)} ${received ? 'receives' : 'ACKs'}</b> ${detail[scopeName]}</div>
     ${n ? results(scope, leg, state.sort, { packets: scopeName === 'contracts' || scopeName === 'all' }) : '<p class="blank">No measured ' + (received ? 'receives' : 'ACKs') + ' for this filter.</p>'}
     <div class="compare-notes">
-    <p>${received ? 'Send to receive on ' : 'ACK write to acknowledgement on '}${name(id)}. Market share covers all observed channels. Win rate covers measured Streamer relay channels, including packets we did not attempt. Channel filters change the breakdown below the rates.</p>
+    <p>${received ? 'Send to receive on ' : 'ACK write to acknowledgement on '}${name(id)}. Market share covers all observed channels. Win rate covers measured Streamer relay channels, from activation, including packets we did not attempt. Channel filters change the breakdown below the rates.</p>
     <p>Memos identify software. Unknown stays in the total. Median times use different packets, with the busiest timed alternative as the comparison.</p>
     <button class="link" data-action="method">How we measure</button>
     <button class="link report-motion" data-action="motion">${paused ? 'Resume' : 'Pause'} animation</button></div>
