@@ -7,7 +7,7 @@ const palette = new Map([
   ['TypeScript relayer', '#ffbc76'],
   ['Voyager', '#ff9aca'],
 ])
-const color = (row) => palette.get(row.software) || '#94a3b8'
+export const softwareColor = (row) => palette.get(row.software) || '#94a3b8'
 const count = (row) => row.receive.count + row.ack.count
 const plural = (n, label) => fmt(n) + ' ' + label + (n === 1 ? '' : 's')
 const address = (s) => (s.length > 22 ? s.slice(0, 10) + '…' + s.slice(-7) : s)
@@ -60,7 +60,7 @@ export function softwarePanel(scope, name, link = false) {
       ? '<p class="scope-note">Share of <b>' + fmt(total) + '</b> receive and ACK legs with identified signers. ' + fmt(mapped - candidates) + ' matched an operator. ' +
         (candidates ? plural(candidates, 'leg') + ' with candidate operators · ' : '') + plural(total - mapped, 'leg') + ' with unlisted wallets · ' + plural(Math.max(0, all - total), 'leg') + ' without a signer.</p><div class="shares" aria-hidden="true">' +
         rows
-          .map((r) => '<span style="background:' + color(r) + ';flex:' + count(r) + '"></span>')
+          .map((r) => '<span style="background:' + softwareColor(r) + ';flex:' + count(r) + '"></span>')
           .join('') +
         '</div>' +
         '<div class="software-list">' +
@@ -70,7 +70,7 @@ export function softwarePanel(scope, name, link = false) {
               '<button data-action="software" data-val="' +
               i +
               '"><span class="software-name"><i class="bullet" style="color:' +
-              color(r) +
+              softwareColor(r) +
               '"></i>' +
               esc(r.software) +
               icon('chev') +

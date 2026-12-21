@@ -1,0 +1,103 @@
+package main
+
+import (
+	"errors"
+
+	"github.com/PFC-Validator/pledge-streamer/apps/ibc"
+)
+
+// The comparison profile is descriptive only. It must never enable a wallet
+// route, recovery operation or signer. RelayOn identifies a single active end.
+type relayChannel struct {
+	ibc.Route
+	RelayOn string `json:"relay_on,omitempty"`
+}
+
+func (a *Analytics) setRelayChannels(channels []relayChannel) error {
+	seen := map[ibc.End]bool{}
+	for _, c := range channels {
+		if !a.valid(keyOf(c.A, c.B, "1")) || seen[c.A] || seen[c.B] ||
+			(c.RelayOn != "" && c.RelayOn != c.A.Chain && c.RelayOn != c.B.Chain) {
+			return errors.New("invalid or repeated relay comparison endpoint")
+		}
+		seen[c.A], seen[c.B] = true, true
+	}
+	a.relayChannels = channels
+	return nil
+}
+
+type softwareTotals map[string]*credits
+
+func (s softwareTotals) add(name string, ack bool, value *int64) {
+	if s[name] == nil {
+		s[name] = new(credits)
+	}
+	s[name].add(ack, value)
+}
+
+type channelComparison struct {
+	relayChannel
+	Measured bool           `json:"measured"`
+	Both     softwareTotals `json:"both"`
+	Forward  softwareTotals `json:"forward"`
+	Reverse  softwareTotals `json:"reverse"`
+}
+
+type relayComparison struct {
+	All      softwareTotals       `json:"all"`
+	Channels []*channelComparison `json:"channels"`
+	paths    map[packetPath]comparisonDirection
+}
+
+type comparisonDirection struct {
+	channel *channelComparison
+	rows    softwareTotals
+}
+
+// Pool individual samples before the packet list is clipped. Neither the
+// global discovery totals nor averages of per-route percentiles are suitable.
+func (a *Analytics) comparison() *relayComparison {
+	if len(a.relayChannels) == 0 {
+		return nil
+	}
+	b := &relayComparison{All: softwareTotals{}, paths: map[packetPath]comparisonDirection{}}
+	for _, c := range a.relayChannels {
+		f, r := keyOf(c.A, c.B, "").packetPath, keyOf(c.B, c.A, "").packetPath
+		p := &channelComparison{relayChannel: c, Measured: a.routes[f] && a.routes[r], Both: softwareTotals{}, Forward: softwareTotals{}, Reverse: softwareTotals{}}
+		b.Channels = append(b.Channels, p)
+		if p.Measured {
+			b.paths[f] = comparisonDirection{p, p.Forward}
+			b.paths[r] = comparisonDirection{p, p.Reverse}
+		}
+	}
+	return b
+}
+
+func (b *relayComparison) add(path packetPath, chain, name string, ack bool, value *int64) {
+	if b == nil {
+		return
+	}
+	d, ok := b.paths[path]
+	if !ok || (d.channel.RelayOn != "" && d.channel.RelayOn != chain) {
+		return
+	}
+	b.All.add(name, ack, value)
+	d.channel.Both.add(name, ack, value)
+	d.rows.add(name, ack, value)
+}
+
+func (b *relayComparison) finish() {
+	if b == nil {
+		return
+	}
+	for _, r := range b.All {
+		r.finish()
+	}
+	for _, c := range b.Channels {
+		for _, s := range []softwareTotals{c.Both, c.Forward, c.Reverse} {
+			for _, r := range s {
+				r.finish()
+			}
+		}
+	}
+}

@@ -1,3 +1,5 @@
+import { relayBoard, pathBoard, compareLink } from './comparison.js'
+const compare = { pair: 'all', direction: 'both', leg: 'receive', sort: 'count' }
 import { registryEntry } from './registry.js'
 import { routeID, badge, channels, routeTotals, matches, observedPanel, routeList } from './coverage.js'
 let expandedPeers = false,
@@ -273,7 +275,7 @@ function method() {
  <div><h3 class="gold">Round trip</h3><p>Send to acknowledgement on A for the same packet. Counted on A. The trend column shows round trips.</p></div>
  <p>Each leg counts when observed. Older winners recovered from retained race records count at estimated commit times. These estimates never contribute to latency samples. Only matched timestamps in order contribute to latency. A dash means no timed sample. P50 is the median and P95 is the 95th percentile. Each summary pools individual samples across the selected window.</p>
  <p>Operator rankings use exact chain and wallet matches from SmartStake and operator configuration. Active estimates group registered wallets first, then unlisted wallets with a single distinctive shared memo. Missing or generic memos and conflicting labels leave wallets separate. The memo leaderboard shows every label, so one wallet can appear in several rows. Software is inferred from memo text. Chain icons mark where wallets using each label signed receive or acknowledgement messages.</p>
- <p>Route arrows follow the send. The chain diagram counts distinct packets observed in each direction. Dots show direction. Dashed circles on the overview count partial routes per reader. Full coverage means both ends have readers. Reader status shows current freshness. Discovery adds observed routes to maps and route tables. Chain charts include discovered routes. The leaderboard includes all observed routes. Successful IBC messages identify wallets by packet coordinates and message index, even on partial routes. Software remains unknown without memo evidence. Overview latency and the packet explorer cover configured routes. Open a chain or route for timed sample counts. Signers appear only when Streamer can attribute a leg.</p></div>`,
+ <p>Route arrows follow the send. The chain diagram counts distinct packets observed in each direction. Dots show direction. Dashed circles on the overview count partial routes per reader. Full coverage means both ends have readers. Reader status shows current freshness. Discovery adds observed routes to maps and route tables. Chain charts include discovered routes. The software comparison uses the listed Streamer relay channels. Network-wide rankings include all observed routes. Successful IBC messages identify wallets by packet coordinates and message index, even on partial routes. Software remains unknown without memo evidence. Overview latency and the packet explorer cover configured routes. Open a chain or route for timed sample counts. Signers appear only when Streamer can attribute a leg.</p></div>`,
   )
 }
 function status() {
@@ -415,19 +417,22 @@ function render(quiet = false) {
         : `<div class="hero">${chart(r, false)}${kind === 'chain' ? chainPanel(a, paths) : summary(r)}</div>` +
           (kind === 'chain' ? chainStats(r) : '') +
           (kind === 'chain' ? board('paths', paths, 'Route dashboard') : '') +
+          (kind === 'path' ? pathBoard(r, compare, fresh(a) && fresh(b)) : '') +
           softwarePanel(currentScope, name) +
           leaderboard() +
           (kind === 'path' ? packets() : ''))
   } else if (kind === 'packets') html = packets()
   else if (kind === 'leaderboard')
     html =
-      `<div class="heading"><p>Rank by packet volume or by time to completion.</p>${buttons(metrics, metric, 'metric')}</div>` +
+      relayBoard(d, compare, name, fresh) +
+      `<div class="heading all-routes"><h2>All observed routes</h2>${buttons(metrics, metric, 'metric')}</div>` +
       softwarePanel(d, name) +
       leaderboard()
   else
     html =
       `<div class="hero">${chart(d.total)}${flow()}</div>` +
       peers() +
+      compareLink(d.relay_comparison) +
       softwarePanel(d, name, true) +
       board(
         tab,
@@ -504,6 +509,19 @@ document.addEventListener('click', (e) => {
       period = val
       page = 0
       return update()
+    case 'compare-leg':
+      compare.leg = val
+      break
+    case 'compare-sort':
+      compare.sort = val
+      break
+    case 'compare-pair':
+      compare.pair = val
+      compare.direction = 'both'
+      break
+    case 'compare-direction':
+      compare.direction = val
+      break
     case 'metric':
       metric = val
       break
@@ -650,6 +668,10 @@ setInterval(() => {
       [
         'tab',
         'metric',
+        'compare-pair',
+        'compare-sort',
+        'compare-leg',
+        'compare-direction',
         'leg',
         'sort',
         'motion',

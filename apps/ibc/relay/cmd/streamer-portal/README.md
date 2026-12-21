@@ -196,3 +196,26 @@ and result calls, public block requests, matched legs and incomplete jobs.
 Counters reset at portal restart. IDs prefixed with `candidate-` group explicitly
 reviewed wallets provisionally. Candidate counts are separate from named
 directory matches and never determine a transaction's software.
+
+### Comparing relay channels
+
+The optional top-level `relay_channels` list selects the transfer channels
+shown in the software leaderboard. Each item uses the same `a` and `b`
+endpoints as `routes`. If only one endpoint relays, set `relay_on` to
+its chain ID. Only receives on that end and acknowledgements on that end
+are counted. An endpoint can appear once. Keep this list aligned with
+the relay profiles. It describes current configuration, not historical
+uptime. It never enables transfers, signing, or recovery.
+
+The unfiltered stats response includes `relay_comparison` for profiles
+with this list. Both reader identities and exact channel endpoints must
+match a full route to contribute. Unmatched pairs remain visible as
+unmeasured. A measured pair can have no traffic. The channel selector
+follows the original transfer direction even when comparing ACKs.
+
+Each observed transfer receive counts once, regardless of application
+outcome. ACKs are a separate population. Missing signers or inconclusive
+memos count as Unknown. Latency percentiles pool individual timed legs
+before the packet list is trimmed. Each software row describes packets
+it won. Different traffic mixes can produce different medians and the
+comparison cannot measure a losing broadcast's margin.
