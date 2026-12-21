@@ -27,7 +27,25 @@ const (
 type End struct {
 	Chain   string `json:"chain"`
 	Channel string `json:"channel"`
+	// Port is omitted for historical transfer routes and checkpoints.
+	Port string `json:"port,omitempty"`
 }
+
+func (e End) PortID() string {
+	if e.Port == "" {
+		return "transfer"
+	}
+	return e.Port
+}
+
+// Restrict the configuration grammar to transfer and concrete CosmWasm ports.
+// The exact address is checked against both on-chain channel ends by the worker.
+var contractPort = regexp.MustCompile(`^wasm\.[a-z0-9]{1,32}1[023456789acdefghjklmnpqrstuvwxyz]{38,58}$`)
+
+func (e End) ValidPort() bool {
+	return e.PortID() == "transfer" || contractPort.MatchString(e.Port)
+}
+
 type Route struct {
 	A End `json:"a"`
 	B End `json:"b"`
@@ -74,18 +92,22 @@ func NewUnpaired(chain string) (*Observer, error) {
 
 func New(chain string, routes []Route) (*Observer, error) {
 	if len(routes) == 0 || len(routes) > 64 {
-		return nil, errors.New("expected 1 to 64 transfer routes")
+		return nil, errors.New("expected 1 to 64 packet routes")
 	}
 	peers := map[End]End{}
+	seen := map[End]bool{}
 	local := false
 	for _, r := range routes {
 		if r.A.Chain == r.B.Chain {
 			return nil, errors.New("identical IBC chains")
 		}
 		for _, e := range []End{r.A, r.B} {
-			if !chainID.MatchString(e.Chain) || !channelID.MatchString(e.Channel) || peers[e].Chain != "" {
+			// One channel per chain uniquely identifies a route in the journal.
+			key := End{Chain: e.Chain, Channel: e.Channel}
+			if !chainID.MatchString(e.Chain) || !channelID.MatchString(e.Channel) || !e.ValidPort() || seen[key] {
 				return nil, errors.New("invalid or repeated IBC endpoint")
 			}
+			seen[key] = true
 			local = local || e.Chain == chain
 		}
 		peers[r.A], peers[r.B] = r.B, r.A
@@ -122,12 +144,18 @@ func (o *Observer) packet(e abciEvent, c Clock, batch *Discovery) (Event, bool) 
 		return Event{}, false
 	}
 	src, dst := v["packet_src_channel"], v["packet_dst_channel"]
+	sp, dp := v["packet_src_port"], v["packet_dst_port"]
 	if dest {
 		src, dst = dst, src
+		sp, dp = dp, sp
 	}
-	local := End{o.s.Chain, src}
+	local := End{Chain: o.s.Chain, Channel: src, Port: sp}
 	remote, ok := o.peers[local]
-	if !ok || remote.Channel != dst || v["packet_src_port"] != "transfer" || v["packet_dst_port"] != "transfer" {
+	if !ok && sp == "transfer" {
+		local.Port = ""
+		remote, ok = o.peers[local]
+	}
+	if !ok || sp != local.PortID() || dp != remote.PortID() || remote.Channel != dst {
 		batch.add(e.Type, v, c)
 		return Event{}, false
 	}
@@ -137,6 +165,10 @@ func (o *Observer) packet(e abciEvent, c Clock, batch *Discovery) (Event, bool) 
 	out := Event{Kind: e.Type, Src: local, Dst: remote, Sequence: seq, Height: c.Height, Seen: c.Seen}
 	if e.Type == WriteAck {
 		out.Ack = "unknown"
+		if sp != "transfer" || dp != "transfer" {
+			// A contract defines its own acknowledgement semantics.
+			return out, true
+		}
 		b := []byte(v["packet_ack"])
 		if h := v["packet_ack_hex"]; h != "" {
 			b, _ = hex.DecodeString(h)

@@ -206,7 +206,7 @@ func eventWinner(block *core.ResultBlockResults, e ibc.Event) (string, *int, err
 				continue
 			}
 			a := attributes(ev)
-			if a["packet_sequence"] != e.Sequence || a["packet_src_channel"] != e.Src.Channel || a["packet_dst_channel"] != e.Dst.Channel || a["packet_src_port"] != "transfer" || a["packet_dst_port"] != "transfer" {
+			if a["packet_sequence"] != e.Sequence || a["packet_src_channel"] != e.Src.Channel || a["packet_dst_channel"] != e.Dst.Channel || a["packet_src_port"] != e.Src.PortID() || a["packet_dst_port"] != e.Dst.PortID() {
 				continue
 			}
 			if index != nil || a["msg_index"] == "" {

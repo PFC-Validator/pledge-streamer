@@ -387,7 +387,7 @@ func (o *onlyReader) packetProofs(ctx context.Context, s checkedStore, res *core
 		p, ack, e := extract(res, event)
 		if e == nil {
 			h := client.NewHeight(client.ParseChainID(o.cfg.Chain), uint64(s.header.Height))
-			_, e = proof.Build(ctx, s, kind, p, ack, h, s.header.AppHash, "verify-only")
+			_, e = proof.BuildForRoute(ctx, s, kind, p, ack, h, s.header.AppHash, "verify-only", event.Src, event.Dst)
 		}
 		if e != nil {
 			bad++

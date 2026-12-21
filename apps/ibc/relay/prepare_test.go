@@ -94,9 +94,9 @@ func newPrepareNode(t *testing.T, a, b ibc.End, local, remote string) *prepareNo
 	}
 	store.Commit()
 	n := &prepareNode{store: store, kv: store.GetKVStore(key)}
-	ch := channel.NewChannel(channel.OPEN, channel.UNORDERED, channel.NewCounterparty("transfer", b.Channel), []string{"connection-7"}, "ics20-1")
+	ch := channel.NewChannel(channel.OPEN, channel.UNORDERED, channel.NewCounterparty(b.PortID(), b.Channel), []string{"connection-7"}, "ics20-1")
 	co := conn.NewConnectionEnd(conn.OPEN, local, conn.NewCounterparty(remote, "connection-7", commitment.NewMerklePrefix([]byte("ibc"))), conn.GetCompatibleVersions(), 0)
-	n.put(t, host.ChannelKey("transfer", a.Channel), &ch)
+	n.put(t, host.ChannelKey(a.PortID(), a.Channel), &ch)
 	n.put(t, host.ConnectionKey("connection-7"), &co)
 	return n
 }
@@ -133,25 +133,41 @@ func prepareCase(t *testing.T, src, dst ibc.End, kind, mode string) ([]sdk.Msg, 
 	local, peer := newPrepareNode(t, here, there, a, b), newPrepareNode(t, there, here, b, a)
 	data := []byte(`{"denom":"uatom","amount":"5","sender":"alice","receiver":"bob"}`)
 	ack := []byte(`{"result":"AQ=="}`)
-	p := channel.NewPacket(data, 17, "transfer", src.Channel, "transfer", dst.Channel, client.ZeroHeight(), uint64(expiry.UnixNano()))
+	if src.PortID() != "transfer" || dst.PortID() != "transfer" {
+		data = []byte{0, 255, 17}
+		ack = []byte{9, 0, 254}
+	}
+	if mode == "ordered" || mode == "wrong counterparty" || mode == "wrong version" {
+		c := channel.NewChannel(channel.OPEN, channel.UNORDERED, channel.NewCounterparty(there.PortID(), there.Channel), []string{"connection-7"}, "ics20-1")
+		switch mode {
+		case "ordered":
+			c.Ordering = channel.ORDERED
+		case "wrong counterparty":
+			c.Counterparty.PortId = "transfer"
+		case "wrong version":
+			c.Version = "unknown"
+		}
+		local.put(t, host.ChannelKey(here.PortID(), here.Channel), &c)
+	}
+	p := channel.NewPacket(data, 17, src.PortID(), src.Channel, dst.PortID(), dst.Channel, client.ZeroHeight(), uint64(expiry.UnixNano()))
 	send, recv := local, peer
 	if kind == "recv" {
 		send, recv = peer, local
 	}
-	send.kv.Set(host.PacketCommitmentKey("transfer", src.Channel, 17), channel.CommitPacket(nil, p))
+	send.kv.Set(host.PacketCommitmentKey(src.PortID(), src.Channel, 17), channel.CommitPacket(nil, p))
 	if kind == "ack" || mode == "received" {
-		recv.kv.Set(host.PacketReceiptKey("transfer", dst.Channel, 17), []byte{1})
+		recv.kv.Set(host.PacketReceiptKey(dst.PortID(), dst.Channel, 17), []byte{1})
 	}
 	hint := ibc.Event{Kind: ibc.Send, Src: src, Dst: dst, Sequence: "17", Height: 2}
 	origin := send
 	if kind == "ack" {
 		origin = recv
 		hint.Kind = ibc.WriteAck
-		recv.kv.Set(host.PacketAcknowledgementKey("transfer", dst.Channel, 17), channel.CommitAcknowledgement(ack))
+		recv.kv.Set(host.PacketAcknowledgementKey(dst.PortID(), dst.Channel, 17), channel.CommitAcknowledgement(ack))
 	}
 	attrs := map[string]string{
-		"packet_src_port": "transfer", "packet_src_channel": src.Channel,
-		"packet_dst_port": "transfer", "packet_dst_channel": dst.Channel,
+		"packet_src_port": src.PortID(), "packet_src_channel": src.Channel,
+		"packet_dst_port": dst.PortID(), "packet_dst_channel": dst.Channel,
 		"packet_sequence": "17", "packet_data_hex": hex.EncodeToString(data),
 		"packet_timeout_height": "0-0", "packet_timeout_timestamp": strconv.FormatUint(p.TimeoutTimestamp, 10),
 	}
@@ -164,14 +180,14 @@ func prepareCase(t *testing.T, src, dst ibc.End, kind, mode string) ([]sdk.Msg, 
 	}
 	origin.block = &ctypes.ResultBlockResults{Height: 2, TxsResults: []*abci.ExecTxResult{{Events: []abci.Event{e}}}}
 	peer.seal(t, there.Chain, at)
-	h := client.NewHeight(1, 3)
+	h := client.NewHeight(client.ParseChainID(there.Chain), 3)
 	cs := tm.NewClientState(there.Chain, tm.DefaultTrustLevel, time.Hour, 24*time.Hour, time.Minute, h, commitment.GetSDKSpecs(), nil)
 	state := tm.NewConsensusState(at, commitment.NewMerkleRoot(peer.tip.AppHash), peer.tip.NextValidatorsHash)
 	switch mode {
 	case "premature":
 		state.Timestamp = at.Add(-time.Second)
 	case "update":
-		h = client.NewHeight(1, 2)
+		h = client.NewHeight(client.ParseChainID(there.Chain), 2)
 		cs.LatestHeight = h
 		state.Timestamp = at.Add(-time.Second)
 		state.Root.Hash = bytes.Repeat([]byte{7}, 32)
@@ -186,7 +202,27 @@ func prepareCase(t *testing.T, src, dst ibc.End, kind, mode string) ([]sdk.Msg, 
 		local.put(t, []byte(k), packed)
 	}
 	local.seal(t, here.Chain, at)
-	return Prepare(t.Context(), local, remoteFixture(t, peer, there.Chain), here, there, Job{Kind: kind, Hint: hint}, sdk.AccAddress(make([]byte, 20)).String())
+	j := Job{Kind: kind, Hint: hint}
+	signer := sdk.AccAddress(make([]byte, 20)).String()
+	if mode == "pruned" {
+		file := t.TempDir() + "/journal"
+		if err := reconcilePackets(t.Context(), file+".packets", local, []Job{j}); err != nil {
+			t.Fatal(err)
+		}
+		local.block = nil
+		restarted := &ledger{file: file}
+		swapped := j
+		if swapped.Hint.Src.Port != "" {
+			swapped.Hint.Src.Port = ""
+		} else {
+			swapped.Hint.Dst.Port = ""
+		}
+		if _, err := restarted.loadPacket(swapped); err == nil {
+			t.Fatal("accepted packet under different port")
+		}
+		return restarted.prepare(t.Context(), local, remoteFixture(t, peer, there.Chain), here, there, j, signer)
+	}
+	return Prepare(t.Context(), local, remoteFixture(t, peer, there.Chain), here, there, j, signer)
 }
 
 func TestPrepareAcrossChannels(t *testing.T) {

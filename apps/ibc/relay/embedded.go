@@ -330,9 +330,9 @@ func (n *Embedded) FindCommitted(ctx context.Context, hint ibc.Event) (ibc.Event
 	var key []byte
 	switch hint.Kind {
 	case ibc.Send:
-		key = host.PacketCommitmentKey("transfer", hint.Src.Channel, seq)
+		key = host.PacketCommitmentKey(hint.Src.PortID(), hint.Src.Channel, seq)
 	case ibc.WriteAck:
-		key = host.PacketAcknowledgementKey("transfer", hint.Dst.Channel, seq)
+		key = host.PacketAcknowledgementKey(hint.Dst.PortID(), hint.Dst.Channel, seq)
 	default:
 		return hint, missing
 	}

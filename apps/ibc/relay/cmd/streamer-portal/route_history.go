@@ -23,7 +23,7 @@ func (a *Analytics) pairedEvent(chain string, e ibc.Event) {
 	if !feedID.MatchString(e.Src.Chain) || !feedID.MatchString(e.Dst.Chain) || e.Src.Chain == e.Dst.Chain {
 		return
 	}
-	a.storeEvent(chain, ibc.Observation{SrcPort: "transfer", DstPort: "transfer", SrcChannel: e.Src.Channel, DstChannel: e.Dst.Channel, Sequence: e.Sequence, Kind: e.Kind, Height: e.Height, Seen: e.Seen})
+	a.storeEvent(chain, ibc.Observation{SrcPort: e.Src.PortID(), DstPort: e.Dst.PortID(), SrcChannel: e.Src.Channel, DstChannel: e.Dst.Channel, Sequence: e.Sequence, Kind: e.Kind, Height: e.Height, Seen: e.Seen})
 }
 
 func (a *Analytics) importPaired(p packet) {

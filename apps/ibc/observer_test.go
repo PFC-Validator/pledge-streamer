@@ -8,8 +8,8 @@ import (
 	"time"
 )
 
-var a = End{"alpha-1", "channel-1"}
-var b = End{"beta-1", "channel-9"}
+var a = End{Chain: "alpha-1", Channel: "channel-1"}
+var b = End{Chain: "beta-1", Channel: "channel-9"}
 
 func observer(t *testing.T, e End) *Observer {
 	t.Helper()

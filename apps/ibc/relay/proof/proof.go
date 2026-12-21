@@ -1,4 +1,4 @@
-// Package proof creates ICS-20 packet messages from verified Cosmos SDK store proofs.
+// Package proof creates classic IBC packet messages from verified Cosmos SDK store proofs.
 package proof
 
 import (
@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"math"
 
+	"github.com/PFC-Validator/pledge-streamer/apps/ibc"
 	cmtbytes "github.com/cometbft/cometbft/libs/bytes"
 	rpcclient "github.com/cometbft/cometbft/rpc/client"
 	ctypes "github.com/cometbft/cometbft/rpc/core/types"
@@ -29,11 +30,22 @@ type Querier interface {
 // UNORDERED channel state and timeout eligibility against the header time.
 // A missing receipt alone never establishes expiry.
 func Build(ctx context.Context, rpc Querier, kind string, packet channeltypes.Packet, ack []byte, height clienttypes.Height, root []byte, signer string) (sdk.Msg, error) {
+	return BuildForRoute(ctx, rpc, kind, packet, ack, height, root, signer, ibc.End{Channel: packet.SourceChannel}, ibc.End{Channel: packet.DestinationChannel})
+}
+
+func onRoute(p channeltypes.Packet, src, dst ibc.End) bool {
+	return src.ValidPort() && dst.ValidPort() && p.SourceChannel == src.Channel && p.SourcePort == src.PortID() && p.DestinationChannel == dst.Channel && p.DestinationPort == dst.PortID()
+}
+
+// BuildForRoute binds the original packet to both configured ends. A proof
+// of the source commitment alone cannot authenticate the destination port.
+// The caller authenticates both chains and their unordered channel state.
+func BuildForRoute(ctx context.Context, rpc Querier, kind string, packet channeltypes.Packet, ack []byte, height clienttypes.Height, root []byte, signer string, src, dst ibc.End) (sdk.Msg, error) {
 	if rpc == nil || height.RevisionHeight < 3 || height.RevisionHeight > math.MaxInt64 || len(root) != sha256.Size || signer == "" {
 		return nil, errors.New("invalid proof request")
 	}
-	if packet.SourcePort != "transfer" || packet.DestinationPort != "transfer" {
-		return nil, errors.New("only ICS-20 transfer ports are supported")
+	if !onRoute(packet, src, dst) {
+		return nil, errors.New("packet does not match configured ports and channels")
 	}
 	if err := packet.ValidateBasic(); err != nil {
 		return nil, fmt.Errorf("invalid packet: %w", err)
@@ -108,7 +120,12 @@ func Build(ctx context.Context, rpc Querier, kind string, packet channeltypes.Pa
 // Callers must separately authenticate the root and bind the counterparty,
 // since the commitment value does not include destination port or channel.
 func VerifyPacket(p channeltypes.Packet, root, encoded []byte) error {
-	if len(root) != sha256.Size || len(encoded) == 0 || len(encoded) > 128<<10 || p.SourcePort != "transfer" || p.DestinationPort != "transfer" {
+	return VerifyPacketForRoute(p, root, encoded, ibc.End{Channel: p.SourceChannel}, ibc.End{Channel: p.DestinationChannel})
+}
+
+// VerifyPacketForRoute verifies membership for a specific packet route.
+func VerifyPacketForRoute(p channeltypes.Packet, root, encoded []byte, src, dst ibc.End) error {
+	if len(root) != sha256.Size || len(encoded) == 0 || len(encoded) > 128<<10 || !onRoute(p, src, dst) {
 		return errors.New("invalid packet evidence")
 	}
 	if err := p.ValidateBasic(); err != nil {

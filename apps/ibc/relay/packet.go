@@ -44,7 +44,7 @@ func (j Job) id() string {
 func extract(block *ctypes.ResultBlockResults, hint ibc.Event) (channel.Packet, []byte, error) {
 	var p channel.Packet
 	var ack []byte
-	if block == nil || block.Height != hint.Height || hint.Height < 1 {
+	if !hint.Src.ValidPort() || !hint.Dst.ValidPort() || block == nil || block.Height != hint.Height || hint.Height < 1 {
 		return p, nil, errors.New("wrong event block")
 	}
 	found := false
@@ -61,7 +61,7 @@ func extract(block *ctypes.ResultBlockResults, hint ibc.Event) (channel.Packet, 
 				}
 				a[attr.Key] = attr.Value
 			}
-			if a["packet_sequence"] != hint.Sequence || a["packet_src_port"] != "transfer" || a["packet_dst_port"] != "transfer" || a["packet_src_channel"] != hint.Src.Channel || a["packet_dst_channel"] != hint.Dst.Channel {
+			if a["packet_sequence"] != hint.Sequence || a["packet_src_port"] != hint.Src.PortID() || a["packet_dst_port"] != hint.Dst.PortID() || a["packet_src_channel"] != hint.Src.Channel || a["packet_dst_channel"] != hint.Dst.Channel {
 				continue
 			}
 			if duplicate || found {
@@ -93,7 +93,7 @@ func extract(block *ctypes.ResultBlockResults, hint ibc.Event) (channel.Packet, 
 			if err != nil {
 				return err
 			}
-			p = channel.NewPacket(data, seq, "transfer", hint.Src.Channel, "transfer", hint.Dst.Channel, height, ts)
+			p = channel.NewPacket(data, seq, hint.Src.PortID(), hint.Src.Channel, hint.Dst.PortID(), hint.Dst.Channel, height, ts)
 			if err = p.ValidateBasic(); err != nil {
 				return err
 			}
@@ -135,13 +135,16 @@ func read(ctx context.Context, node proof.Querier, key []byte, h int64) ([]byte,
 }
 
 func checkPath(ctx context.Context, node proof.Querier, here, there ibc.End, h int64) (*conn.ConnectionEnd, error) {
-	b, err := read(ctx, node, host.ChannelKey("transfer", here.Channel), h)
+	if !here.ValidPort() || !there.ValidPort() {
+		return nil, errors.New("unsupported packet port")
+	}
+	b, err := read(ctx, node, host.ChannelKey(here.PortID(), here.Channel), h)
 	if err != nil {
 		return nil, err
 	}
 	var ch channel.Channel
-	if ch.Unmarshal(b) != nil || ch.State != channel.OPEN || ch.Ordering != channel.UNORDERED || ch.Counterparty.PortId != "transfer" || ch.Counterparty.ChannelId != there.Channel || len(ch.ConnectionHops) != 1 || ch.Version != "ics20-1" {
-		return nil, fmt.Errorf("not an open unordered ICS20 channel: %s %s", here.Chain, here.Channel)
+	if ch.Unmarshal(b) != nil || ch.State != channel.OPEN || ch.Ordering != channel.UNORDERED || ch.Counterparty.PortId != there.PortID() || ch.Counterparty.ChannelId != there.Channel || len(ch.ConnectionHops) != 1 || ch.Version == "" || here.PortID() == "transfer" && ch.Version != "ics20-1" {
+		return nil, fmt.Errorf("not a matching open unordered channel: %s %s", here.Chain, here.Channel)
 	}
 	b, err = read(ctx, node, host.ConnectionKey(ch.ConnectionHops[0]), h)
 	if err != nil {
@@ -202,7 +205,7 @@ func (l *ledger) prepare(ctx context.Context, local, peer Source, here, there ib
 	var value []byte
 	h := int64(dst.RevisionHeight)
 	if job.Kind == "recv" {
-		receipt, err := read(ctx, local, host.PacketReceiptKey("transfer", here.Channel, seq), h)
+		receipt, err := read(ctx, local, host.PacketReceiptKey(here.PortID(), here.Channel, seq), h)
 		if err != nil {
 			return nil, err
 		}
@@ -210,7 +213,7 @@ func (l *ledger) prepare(ctx context.Context, local, peer Source, here, there ib
 			return nil, ErrDone
 		}
 	} else {
-		value, err = read(ctx, local, host.PacketCommitmentKey("transfer", here.Channel, seq), h)
+		value, err = read(ctx, local, host.PacketCommitmentKey(here.PortID(), here.Channel, seq), h)
 		if err != nil {
 			return nil, err
 		}
@@ -278,7 +281,7 @@ func (l *ledger) prepare(ctx context.Context, local, peer Source, here, there ib
 	if job.Kind == "timeout" && !expired(p, src, verified) {
 		return nil, ErrWait
 	}
-	msg, err := proof.Build(ctx, peer, job.Kind, p, ack, src, root, signer)
+	msg, err := proof.BuildForRoute(ctx, peer, job.Kind, p, ack, src, root, signer, e.Src, e.Dst)
 	if err != nil {
 		return nil, fmt.Errorf("packet proof: %w", err)
 	}
@@ -287,7 +290,7 @@ func (l *ledger) prepare(ctx context.Context, local, peer Source, here, there ib
 
 func matches(j Job, local, peer ibc.End) bool {
 	e := j.Hint
-	if e.Height < 1 {
+	if e.Height < 1 || !local.ValidPort() || !peer.ValidPort() {
 		return false
 	}
 	switch j.Kind {

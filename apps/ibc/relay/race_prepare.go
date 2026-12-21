@@ -160,9 +160,9 @@ func (w *worker) measure(ctx context.Context, r ibc.Route, j Job, row *RaceRow, 
 					light.PrefetchClient(ctx, local, height, c.ClientId)
 				}
 			}()
-			k := host.PacketReceiptKey("transfer", r.A.Channel, seq)
+			k := host.PacketReceiptKey(r.A.PortID(), r.A.Channel, seq)
 			if j.Kind == "ack" {
-				k = host.PacketCommitmentKey("transfer", r.A.Channel, seq)
+				k = host.PacketCommitmentKey(r.A.PortID(), r.A.Channel, seq)
 			}
 			_, _ = read(ctx, local, k, height)
 		}
@@ -200,9 +200,9 @@ func (w *worker) measure(ctx context.Context, r ibc.Route, j Job, row *RaceRow, 
 		go exec.ABCIQueryWithOptions(ctx, raceAccount, query, rpc.ABCIQueryOptions{})
 	}
 	go checkPath(ctx, peer, r.B, r.A, height-1)
-	k := host.PacketCommitmentKey("transfer", r.B.Channel, seq)
+	k := host.PacketCommitmentKey(r.B.PortID(), r.B.Channel, seq)
 	if j.Kind == "ack" {
-		k = host.PacketAcknowledgementKey("transfer", r.B.Channel, seq)
+		k = host.PacketAcknowledgementKey(r.B.PortID(), r.B.Channel, seq)
 	}
 	go peer.ABCIQueryWithOptions(ctx, "/store/ibc/key", k, rpc.ABCIQueryOptions{Height: height - 1, Prove: true})
 	prep := time.Now()

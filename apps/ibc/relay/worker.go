@@ -1,4 +1,4 @@
-// Package relay is the per-chain ICS-20 execution worker for Streamer.
+// Package relay is the per-chain classic IBC execution worker for Streamer.
 // All signing is local to the chain receiving a message. Peers are read-only.
 package relay
 
