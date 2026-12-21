@@ -46,6 +46,7 @@ type WalletRoute struct {
 	Channel     string `json:"channel"`
 }
 type portalConfig struct {
+	RelayGaps      []relayGap              `json:"relay_gaps,omitempty"`
 	RelayChannels  []relayChannel          `json:"relay_channels,omitempty"`
 	OperatorFile   string                  `json:"operator_file,omitempty"`
 	Counterparties []counterparty          `json:"counterparties,omitempty"`
@@ -121,6 +122,9 @@ func portal(ctx context.Context, c portalConfig, demo bool) (http.Handler, error
 	}
 	a.setRoutes(c.Routes)
 	if err := a.setRelayChannels(c.RelayChannels); err != nil {
+		return nil, err
+	}
+	if err := a.setRelayGaps(c.RelayGaps); err != nil {
 		return nil, err
 	}
 	if e := a.setCounterparties(c.Counterparties); e != nil {

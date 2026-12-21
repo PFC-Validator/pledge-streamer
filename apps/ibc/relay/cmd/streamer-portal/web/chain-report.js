@@ -28,12 +28,34 @@ export function chainLinks(feeds, name) {
     .join('')}</div>`
 }
 
-export function channelRows(d, chain, leg, scope) {
-  const wanted = leg === 'receive' ? 'destination' : 'source'
-  const pairs = (d.relay_comparison?.channels || []).filter(
+function relayChannels(d, chain) {
+  return (d.relay_comparison?.channels || []).filter(
     (c) => [c.a.chain, c.b.chain].includes(chain) && (!c.relay_on || c.relay_on === chain),
   )
+}
+
+export function channelRows(d, chain, leg, scope) {
+  const wanted = leg === 'receive' ? 'destination' : 'source'
+  // Signing scope exists independently of packet history. A missing path has no detail URL.
+  const pairs = new Map()
   const rows = new Map()
+  for (const pair of scope === 'contracts' ? [] : relayChannels(d, chain)) {
+    const [here, there] = pair.a.chain === chain ? [pair.a, pair.b] : [pair.b, pair.a]
+    const key = JSON.stringify(['transfer', here.channel, there.chain, 'transfer', there.channel])
+    pairs.set(key, pair)
+    rows.set(key, {
+      p: null,
+      peer: there.chain,
+      channel: here.channel,
+      other: there.channel,
+      port: 'transfer',
+      otherPort: 'transfer',
+      relay: true,
+      measured: !!pair.measured,
+      count: 0,
+      won: 0,
+    })
+  }
   for (const p of [...d.paths, ...(d.discovered || [])]) {
     const standard = p.source_port === 'transfer' && p.destination_port === 'transfer'
     const contract = [p.source_port, p.destination_port].some((v) => v?.startsWith('wasm.'))
@@ -48,16 +70,11 @@ export function channelRows(d, chain, leg, scope) {
         other = p[remote + '_channel']
       const port = p[local + '_port'],
         otherPort = p[remote + '_port']
-      const pair =
-        standard &&
-        pairs.find((c) => {
-          const [here, there] = c.a.chain === chain ? [c.a, c.b] : [c.b, c.a]
-          return here.channel === channel && there.chain === peer && there.channel === other
-        })
-      if (scope === 'relay' && !pair) continue
       const key = JSON.stringify([port, channel, peer, otherPort, other])
+      const pair = pairs.get(key)
+      if (scope === 'relay' && !pair) continue
       const matches = local === wanted
-      if (!matches && rows.has(key)) continue
+      if (!matches && rows.get(key)?.p) continue
       const eligible =
         scope === 'relay' && pair?.measured && (p.source === pair.a.chain ? pair.forward : pair.reverse)
       const count = matches ? (eligible ? totals(eligible, leg) : p[leg].count) : 0
@@ -81,7 +98,11 @@ export function channelRows(d, chain, leg, scope) {
     }
   }
   return [...rows.values()].sort(
-    (a, b) => Number(b.relay) - Number(a.relay) || b.count - a.count || a.channel.localeCompare(b.channel),
+    (a, b) =>
+      Number(b.relay) - Number(a.relay) ||
+      b.count - a.count ||
+      Number(!!b.p) - Number(!!a.p) ||
+      a.channel.localeCompare(b.channel, 'en', { numeric: true }),
   )
 }
 
@@ -105,21 +126,37 @@ function gauge(id, scope, leg, n) {
   return `<div class="report-ring" aria-hidden="true"><svg viewBox="0 0 128 128" fill="none" stroke-width="8"><circle cx="64" cy="64" r="53" stroke="#2c3c50"/><g transform="rotate(-90 64 64)">${arcs}</g><circle cx="64" cy="64" r="62" stroke="var(--accent)" stroke-opacity=".55" stroke-width="2" stroke-dasharray="1 5"/></svg>${logo(id)}</div>`
 }
 
+function channelTag(r, className, href) {
+  const classes = className + (r.relay ? ' is-relay' : '')
+  return r.p ? `<a class="${classes}" href="${href(r.p)}">` : `<div class="${classes}">`
+}
+
+function channelScore(r, leg) {
+  if (r.count) return fmt(r.won) + ' / ' + fmt(r.count)
+  if (!r.p && !r.measured) return 'No feed'
+  return leg === 'ack' ? 'No ACKs' : 'No receives'
+}
+
 function lanes(rows, id, name, leg, href) {
-  const chosen = rows.slice(0, 3)
+  // Show different signing peers before filling the preview with parallel channels.
+  const first = new Map()
+  for (const row of rows) {
+    if (row.relay && !first.has(row.peer)) first.set(row.peer, row)
+  }
+  const chosen = [...first.values(), ...rows.filter((r) => first.get(r.peer) !== r)].slice(0, 3)
   if (!chosen.length) return ''
   return `<div class="report-lanes">
     <div class="lane-label">Streamer wins / total ${rows.length > 3 ? '<button class="link" data-action="all-channels">View all ' + fmt(rows.length) + ' channels ↓</button>' : ''}</div>
     ${chosen
       .map(
-        (r) => `<a class="report-lane${r.relay ? ' is-relay' : ''}" href="${href(r.p)}">
+        (r) => `${channelTag(r, 'report-lane', href)}
        <span>${name(id)}<small>${esc(r.channel)}</small></span>
        <svg class="lane-stream" viewBox="0 0 160 36" preserveAspectRatio="none" aria-hidden="true">
        ${[-1, 0, 1].map((i) => `<path d="M0 18 C50 ${18 + 22 * i} 110 ${18 - 22 * i} 160 18" />`).join('')}
        ${r.count ? '<path class="pulse" d="M160 18 C110 18 50 18 0 18"/>' : ''}</svg>
        <span class="lane-peer">${logo(r.peer)}<span>${name(r.peer)}<small>${esc(r.other)}</small></span></span>
-       <span class="lane-count">${fmt(r.won)} / ${fmt(r.count)}<small>${relayLabel(r)}</small></span>
-     </a>`,
+       <span class="lane-count">${channelScore(r, leg)}<small>${relayLabel(r)}</small></span>
+     ${r.p ? '</a>' : '</div>'}`,
       )
       .join('')}
      <small>${leg === 'receive' ? 'Packets received on ' : 'ACKs returned to '}${name(id)} · Lines show direction</small>
@@ -139,13 +176,35 @@ function channelList(rows, leg, scope, name, href) {
     transfers: 'Transfer channels',
     contracts: 'Contract channels',
   }[scope]
-  const item = (r) => `<a href="${href(r.p)}" class="channel-report-row${r.relay ? ' is-relay' : ''}">
+  const item = (r) => `${channelTag(r, 'channel-report-row', href)}
     <span>${logo(r.peer)}${name(r.peer)}</span>
-    <span>${esc(r.channel)} ↔ ${esc(r.other)}<small><b>${relayLabel(r)}</b> · ${portLabel(r)} · ${r.p.coverage === 'partial' ? 'Partial' : 'Full'} coverage</small></span>
-    <span>${fmt(r.won)} / ${fmt(r.count)}<small>${percent(r.won, r.count)}</small></span>
-    ${icon('chev')}</a>`
+    <span>${esc(r.channel)} ↔ ${esc(r.other)}<small><b>${relayLabel(r)}</b> · ${portLabel(r)}${r.p ? (r.p.coverage === 'partial' ? ' · Partial coverage' : ' · Full coverage') : ''}</small></span>
+    <span>${channelScore(r, leg)}<small>${percent(r.won, r.count)}</small></span>
+    ${r.p ? icon('chev') + '</a>' : '</div>'}`
   return `<div class="panel report-details"><div class="heading"><h2>${title} · ${fmt(rows.length)}</h2><small>Streamer wins / ${leg === 'ack' ? 'ACKs' : 'receives'}</small></div>
     <div class="channel-inventory" tabindex="0" role="region" aria-label="${title}">${rows.map(item).join('')}</div></div>`
+}
+
+function coverageGaps(d, chain, name) {
+  const peers = new Map()
+  const dates = new Set()
+  for (const gap of d.relay_comparison?.gaps || []) {
+    if (gap.chain !== chain && gap.peer !== chain) continue
+    dates.add(gap.checked_on)
+    const local = gap.chain === chain
+    const peer = local ? gap.peer : gap.chain
+    if (!peers.has(peer)) peers.set(peer, [])
+    const channels = local ? [gap.channel, gap.remote_channel] : [gap.remote_channel, gap.channel]
+    const reason =
+      gap.reason === 'no_channel'
+        ? 'No direct transfer channel found'
+        : `${channels.map(esc).join(' ↔ ')} · Expired client <bdi>${esc(gap.client)}</bdi> on ${name(gap.chain)}`
+    peers.get(peer).push(`<span>${reason}</span>`)
+  }
+  if (!peers.size) return ''
+  const checked = [...dates].sort().map(esc).join(' · ')
+  return `<section class="panel relay-gaps"><div class="heading"><h2>Peers without a relay</h2><small>Checked ${checked}</small></div>
+    ${[...peers].map(([peer, reasons]) => `<div class="relay-gap"><b>${logo(peer)}${name(peer)}</b><div>${reasons.join('')}</div></div>`).join('')}</section>`
 }
 
 function shareFigures(market, local, leg, id, configured) {
@@ -173,9 +232,7 @@ export function chainReport(d, r, state, name, href, fresh, paused) {
   const market = r.market || {}
   const scopes = { all: market, relay: local, contracts: r.contracts, transfers: r.transfers }
   const scope = scopes[scopeName]
-  const channels = (d.relay_comparison?.channels || []).filter(
-    (c) => [c.a.chain, c.b.chain].includes(id) && (!c.relay_on || c.relay_on === id),
-  )
+  const channels = relayChannels(d, id)
   const unscored = channels.filter((c) => !c.measured)
   const rows = channelRows(d, id, leg, scopeName)
   const n = totals(scope || {}, leg)
@@ -212,10 +269,15 @@ export function chainReport(d, r, state, name, href, fresh, paused) {
       ${shareFigures(market, local, leg, id, channels.length)}
       ${lanes(rows, id, name, leg, href)}
      </div>`
-  const labels = { all: 'All channels', relay: 'Relay', transfers: 'Transfers', contracts: 'Contracts' }
+  const labels = {
+    all: 'All channels',
+    relay: 'Relay (' + fmt(channels.length) + ')',
+    transfers: 'Transfers',
+    contracts: 'Contracts',
+  }
   const detail = {
-    all: 'All observed ports, including contract packets.',
-    relay: 'Measured relay endpoints only.',
+    all: 'Observed ports and configured relay channels, including idle channels.',
+    relay: 'Configured channels. Win rates use measured packets since activation.',
     transfers: 'Transfer ports on both ends, including transfers that invoke contracts.',
     contracts: 'A wasm port at either end.',
   }
@@ -231,5 +293,5 @@ export function chainReport(d, r, state, name, href, fresh, paused) {
     <p>Memos identify software. Unknown stays in the total. Median times use different packets, with the busiest timed alternative as the comparison.</p>
     <button class="link" data-action="method">How we measure</button>
     <button class="link report-motion" data-action="motion">${paused ? 'Resume' : 'Pause'} animation</button></div>
-    </section>${channelList(rows, leg, scopeName, name, href)}`
+    </section>${channelList(rows, leg, scopeName, name, href)}${scopeName === 'contracts' ? '' : coverageGaps(d, id, name)}`
 }

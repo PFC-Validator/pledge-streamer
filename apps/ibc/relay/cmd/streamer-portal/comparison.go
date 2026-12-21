@@ -2,6 +2,8 @@ package main
 
 import (
 	"errors"
+	"regexp"
+	"time"
 
 	"github.com/PFC-Validator/pledge-streamer/apps/ibc"
 )
@@ -25,6 +27,47 @@ func (a *Analytics) setRelayChannels(channels []relayChannel) error {
 		seen[c.A], seen[c.B] = true, true
 	}
 	a.relayChannels = channels
+	return nil
+}
+
+// Dated operator checks for missing peers. These describe coverage only.
+// They do not create paths, alter counters, or enable wallet operations.
+type relayGap struct {
+	Chain   string `json:"chain"`
+	Peer    string `json:"peer"`
+	Checked string `json:"checked_on"`
+	Reason  string `json:"reason"`
+	Channel string `json:"channel,omitempty"`
+	Remote  string `json:"remote_channel,omitempty"`
+	Client  string `json:"client,omitempty"`
+}
+
+var gapClient = regexp.MustCompile(`^07-tendermint-[0-9]+$`)
+
+func (a *Analytics) setRelayGaps(gaps []relayGap) error {
+	for _, g := range gaps {
+		if _, err := time.Parse(time.DateOnly, g.Checked); err != nil || !a.known[g.Chain] || !a.known[g.Peer] || g.Chain == g.Peer {
+			return errors.New("invalid relay gap endpoints or date")
+		}
+		switch g.Reason {
+		case "expired_client":
+			if !channelNumber.MatchString(g.Channel) || !channelNumber.MatchString(g.Remote) || !gapClient.MatchString(g.Client) {
+				return errors.New("invalid expired client")
+			}
+		case "no_channel":
+			if g.Channel != "" || g.Remote != "" || g.Client != "" {
+				return errors.New("unexpected channel or client")
+			}
+		default:
+			return errors.New("unknown relay gap reason")
+		}
+		for _, c := range a.relayChannels {
+			if c.A.Chain == g.Chain && c.B.Chain == g.Peer || c.A.Chain == g.Peer && c.B.Chain == g.Chain {
+				return errors.New("relay gap conflicts with configured peer")
+			}
+		}
+	}
+	a.relayGaps = gaps
 	return nil
 }
 
@@ -52,6 +95,7 @@ type channelComparison struct {
 }
 
 type relayComparison struct {
+	Gaps     []relayGap                `json:"gaps,omitempty"`
 	ByChain  map[string]softwareTotals `json:"by_chain"`
 	All      softwareTotals            `json:"all"`
 	Channels []*channelComparison      `json:"channels"`
@@ -66,10 +110,10 @@ type comparisonDirection struct {
 // Pool individual samples before the packet list is clipped. Neither the
 // global discovery totals nor averages of per-route percentiles are suitable.
 func (a *Analytics) comparison() *relayComparison {
-	if len(a.relayChannels) == 0 {
+	if len(a.relayChannels) == 0 && len(a.relayGaps) == 0 {
 		return nil
 	}
-	b := &relayComparison{ByChain: map[string]softwareTotals{}, All: softwareTotals{}, paths: map[packetPath]comparisonDirection{}}
+	b := &relayComparison{Gaps: a.relayGaps, Channels: []*channelComparison{}, ByChain: map[string]softwareTotals{}, All: softwareTotals{}, paths: map[packetPath]comparisonDirection{}}
 	for _, c := range a.relayChannels {
 		f, r := keyOf(c.A, c.B, "").packetPath, keyOf(c.B, c.A, "").packetPath
 		// Discovery alone is not a relay declaration. Require a configured
