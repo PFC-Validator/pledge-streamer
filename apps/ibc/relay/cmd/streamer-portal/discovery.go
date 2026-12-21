@@ -306,13 +306,31 @@ func (a *Analytics) discovered(report *analyticsReport, begin, now int64, source
 		score := &discoveredScore{discoveredPath: p, Coverage: "partial", SourceName: name(p.Source), DestinationName: name(p.Destination)}
 		wallets := signerIndex{}
 		credit := func(chain, signer, memo, evidence string, ack bool, value *int64) {
-			if signer == "" || signer == "!" || chains[chain] == nil {
+			if chains[chain] == nil {
+				return
+			}
+			// The port pair identifies the protocol. A wasm memo on a standard
+			// transfer remains a transfer, even when execution calls a contract.
+			var scope softwareTotals
+			switch {
+			case p.SourcePort == "transfer" && p.DestinationPort == "transfer":
+				scope = chains[chain].Transfers
+			case strings.HasPrefix(p.SourcePort, "wasm.") || strings.HasPrefix(p.DestinationPort, "wasm."):
+				scope = chains[chain].Contracts
+			}
+			if signer == "" || signer == "!" {
+				if scope != nil {
+					scope.add("Unknown", ack, value)
+				}
 				return
 			}
 			wallets.add(chain, signer, ack, value)
 			signers.add(chain, signer, ack, value)
 			chains[chain].signers.add(chain, signer, ack, value)
-			a.creditLeg(p, chain, signer, memo, "", evidence, ack, value, &report.attribution, &score.attribution, &chains[chain].attribution)
+			software := a.creditLeg(p, chain, signer, memo, "", evidence, ack, value, &report.attribution, &score.attribution, &chains[chain].attribution)
+			if scope != nil {
+				scope.add(software, ack, value)
+			}
 		}
 		record := func(chain string, at int64, add func(*stats)) {
 			add(&score.stats)

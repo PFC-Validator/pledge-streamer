@@ -164,6 +164,9 @@ func portal(ctx context.Context, c portalConfig, demo bool) (http.Handler, error
 		w.Header().Set("Content-Type", "application/json")
 		w.Write(pub)
 	})
+	if err := chainPages(mux, a.feeds, c.Chains, c.Environment, demo); err != nil {
+		return nil, err
+	}
 	web, _ := fs.Sub(assets, "web")
 	files := http.FileServer(http.FS(web))
 	mux.HandleFunc("GET /", func(w http.ResponseWriter, r *http.Request) {
