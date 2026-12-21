@@ -149,3 +149,13 @@ test('a quiet configured channel has no win rate even when other channels have t
   assert.match(view, /Win rate<\/span><strong>—/)
   assert.match(view, /No relay receives/)
 })
+
+test('relay filter uses the activation window and market keeps the full history', () => {
+  const d = {
+    ...data,
+    relay_comparison: { channels: [{ ...pair, forward: { Streamer: { receive: { count: 1 } } } }] },
+  }
+  const r = channelRows(d, 'b', 'receive', 'relay')[0]
+  assert.deepEqual([r.count, r.won], [1, 1])
+  assert.equal(channelRows(d, 'b', 'receive', 'all')[0].count, 3)
+})

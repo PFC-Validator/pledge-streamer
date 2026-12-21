@@ -11,12 +11,14 @@ import (
 type relayChannel struct {
 	ibc.Route
 	RelayOn string `json:"relay_on,omitempty"`
+	StartA  int64  `json:"start_a_ms,omitempty"`
+	StartB  int64  `json:"start_b_ms,omitempty"`
 }
 
 func (a *Analytics) setRelayChannels(channels []relayChannel) error {
 	seen := map[ibc.End]bool{}
 	for _, c := range channels {
-		if !a.valid(keyOf(c.A, c.B, "1")) || seen[c.A] || seen[c.B] ||
+		if c.StartA < 0 || c.StartB < 0 || !a.valid(keyOf(c.A, c.B, "1")) || seen[c.A] || seen[c.B] ||
 			(c.RelayOn != "" && c.RelayOn != c.A.Chain && c.RelayOn != c.B.Chain) {
 			return errors.New("invalid or repeated relay comparison endpoint")
 		}
@@ -70,7 +72,13 @@ func (a *Analytics) comparison() *relayComparison {
 	b := &relayComparison{ByChain: map[string]softwareTotals{}, All: softwareTotals{}, paths: map[packetPath]comparisonDirection{}}
 	for _, c := range a.relayChannels {
 		f, r := keyOf(c.A, c.B, "").packetPath, keyOf(c.B, c.A, "").packetPath
-		p := &channelComparison{relayChannel: c, Measured: a.routes[f] && a.routes[r], Both: softwareTotals{}, Forward: softwareTotals{}, Reverse: softwareTotals{}}
+		// Discovery alone is not a relay declaration. Require a configured
+		// pair, exact transfer port mappings and data from both readers.
+		matches := func(here, there ibc.End) bool {
+			return a.discovery.peers[endpointPair{here.Chain, here.Channel, "transfer", there.Channel, "transfer"}] == there.Chain && a.health[here.Chain].discoveryHealth.Height > 0
+		}
+		measured := a.routes[f] && a.routes[r] || matches(c.A, c.B) && matches(c.B, c.A)
+		p := &channelComparison{relayChannel: c, Measured: measured, Both: softwareTotals{}, Forward: softwareTotals{}, Reverse: softwareTotals{}}
 		b.Channels = append(b.Channels, p)
 		if p.Measured {
 			for _, id := range []string{c.A.Chain, c.B.Chain} {
@@ -85,12 +93,19 @@ func (a *Analytics) comparison() *relayComparison {
 	return b
 }
 
-func (b *relayComparison) add(path packetPath, chain, name string, ack bool, value *int64) {
+func (b *relayComparison) add(path packetPath, chain, name string, ack bool, value *int64, at int64) {
 	if b == nil {
 		return
 	}
 	d, ok := b.paths[path]
 	if !ok || (d.channel.RelayOn != "" && d.channel.RelayOn != chain) {
+		return
+	}
+	start := d.channel.StartA
+	if chain == d.channel.B.Chain {
+		start = d.channel.StartB
+	}
+	if at < start {
 		return
 	}
 	b.ByChain[chain].add(name, ack, value)
