@@ -13,11 +13,17 @@ import (
 // Cumulative work since portal start. Reader calls and public block fetches
 // are distinct so a history repair can be distinguished from normal traffic.
 type memoTotals struct {
-	Headers  int64 `json:"headers"`
-	Results  int64 `json:"results"`
-	Blocks   int64 `json:"blocks"`
-	Matched  int64 `json:"matched"`
-	Failures int64 `json:"failures"`
+	ArchiveAnchors  int64 `json:"archive_anchors,omitempty"`
+	ArchivePages    int64 `json:"archive_pages,omitempty"`
+	ArchiveBlocks   int64 `json:"archive_blocks,omitempty"`
+	ArchiveFailures int64 `json:"archive_failures,omitempty"`
+	ArchiveSigners  int64 `json:"archive_signers,omitempty"`
+	ArchiveLabels   int64 `json:"archive_labels,omitempty"`
+	Headers         int64 `json:"headers"`
+	Results         int64 `json:"results"`
+	Blocks          int64 `json:"blocks"`
+	Matched         int64 `json:"matched"`
+	Failures        int64 `json:"failures"`
 }
 type memoTarget struct {
 	path     discoveredPath
@@ -49,32 +55,7 @@ func (a *Analytics) memoJobs(f Feed, retries map[int64]retry, now time.Time) []m
 		k := legKey{kind, p.SourcePort, p.SourceChannel, p.DestinationPort, p.DestinationChannel, seq}
 		pending[height] = append(pending[height], memoTarget{p, passive, k, signer, pos})
 	}
-	for k, v := range a.history {
-		if v.Conflict || !a.routes[k.packetPath] {
-			continue
-		}
-		p := discoveredPath{k.packetPath, "transfer", "transfer"}
-		q := v.Packet
-		if p.Destination == f.Chain {
-			add(p, false, k.Sequence, ibc.Receive, q.Recv, q.RecvHeight, q.RecvSigner, q.RecvMemo, q.RecvEvidence, q.RecvPosition)
-		}
-		if p.Source == f.Chain {
-			add(p, false, k.Sequence, ibc.Acknowledge, q.Acknowledged, q.AckHeight, q.AckSigner, q.AckMemo, q.AckEvidence, q.AckPosition)
-		}
-	}
-	for p, rows := range a.discovery.packets {
-		if p.Source != f.Chain && p.Destination != f.Chain {
-			continue
-		}
-		for seq, t := range rows {
-			if p.Destination == f.Chain {
-				add(p, true, strconv.FormatUint(seq, 10), ibc.Receive, t.Recv, t.RecvHeight, t.RecvSigner, t.RecvMemo, t.RecvEvidence, t.RecvPosition)
-			}
-			if p.Source == f.Chain {
-				add(p, true, strconv.FormatUint(seq, 10), ibc.Acknowledge, t.Ack, t.AckHeight, t.AckSigner, t.AckMemo, t.AckEvidence, t.AckPosition)
-			}
-		}
-	}
+	a.visitLegsLocked(f.Chain, add)
 	for height := range retries {
 		if pending[height] == nil {
 			delete(retries, height)
@@ -270,6 +251,37 @@ func (a *Analytics) collectMemos(ctx context.Context, f Feed) {
 		}
 		for ; running > 0; running-- {
 			wait()
+		}
+	}
+}
+
+// Caller holds at least the read lock. Share direction, route and conflict
+// filtering between live attribution and historical recovery.
+func (a *Analytics) visitLegsLocked(chain string, add func(discoveredPath, bool, string, string, int64, int64, string, string, string, int)) {
+	for k, v := range a.history {
+		if v.Conflict || !a.routes[k.packetPath] {
+			continue
+		}
+		p := discoveredPath{k.packetPath, "transfer", "transfer"}
+		q := v.Packet
+		if p.Destination == chain {
+			add(p, false, k.Sequence, ibc.Receive, q.Recv, q.RecvHeight, q.RecvSigner, q.RecvMemo, q.RecvEvidence, q.RecvPosition)
+		}
+		if p.Source == chain {
+			add(p, false, k.Sequence, ibc.Acknowledge, q.Acknowledged, q.AckHeight, q.AckSigner, q.AckMemo, q.AckEvidence, q.AckPosition)
+		}
+	}
+	for p, rows := range a.discovery.packets {
+		if p.Source != chain && p.Destination != chain {
+			continue
+		}
+		for seq, t := range rows {
+			if p.Destination == chain {
+				add(p, true, strconv.FormatUint(seq, 10), ibc.Receive, t.Recv, t.RecvHeight, t.RecvSigner, t.RecvMemo, t.RecvEvidence, t.RecvPosition)
+			}
+			if p.Source == chain {
+				add(p, true, strconv.FormatUint(seq, 10), ibc.Acknowledge, t.Ack, t.AckHeight, t.AckSigner, t.AckMemo, t.AckEvidence, t.AckPosition)
+			}
 		}
 	}
 }

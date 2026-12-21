@@ -134,6 +134,9 @@ func verifiedLabel(tx []byte, k memoKey, sp, dp string) (string, string) {
 
 func (m *memoReader) read(ctx context.Context, origin, method string, height int64, out any) bool {
 	body := fmt.Sprintf(`{"jsonrpc":"2.0","id":1,"method":"%s","params":{"height":"%d"}}`, method, height)
+	return m.request(ctx, origin, method, body, out)
+}
+func (m *memoReader) request(ctx context.Context, origin, method, body string, out any) bool {
 	req, e := http.NewRequestWithContext(ctx, "POST", origin, bytes.NewBufferString(body))
 	if e != nil {
 		return false

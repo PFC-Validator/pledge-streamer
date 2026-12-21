@@ -150,7 +150,7 @@ their 2,048-block result window. An unrecoverable gap stays visible.
 
 To cover both configured paths and discovered paths, set each private feed's
 `memo_rpc` to an explicit HTTPS Comet RPC endpoint. The portal uses a separate
-client with no bridge certificate and sends only a block height. This option
+client with no bridge certificate and sends only heights or height ranges. This option
 requires the mTLS observation bridge and an outbound allowlist for that provider.
 Omit the setting to disable background collection for a feed. The dashboard
 and its visitors cannot submit lookup work or select an RPC.
@@ -160,9 +160,27 @@ portal checks the chain, height, local header hash and transaction data root,
 then matches the exact receive or ACK, signer, ports, channels and sequence.
 It retains the label or evidence state with the packet. It discards block bodies
 and never displays packet data or nonempty memos from mixed transactions.
-A missing local header leaves a gap. Public samples cannot fill it.
+An unverified public sample cannot fill a missing local header.
 
-The newest eligible heights run first. One job can cover many legs. Each feed
+For verified external feeds, opt in with `archive_signers: true` to recover
+older legs beyond the reader ring and records that kept only their clock.
+The provider must serve `blockchain`, `block` and `block_results`. One mTLS
+commit anchors a backwards walk of up to 6,000 pages of 20 headers per pass.
+Every header must match its successor's previous block hash. Only candidate
+heights receive full lookups. The portal checks the transaction root at H
+and deterministic results root at H+1, then requires a successful typed IBC
+message response at the same index. A no-op, event sender or timestamp alone
+cannot establish a signer. Legacy timestamps use the reader's H+1 clock.
+Pruned or unsupported evidence stays unresolved.
+
+Archive passes run only for outstanding records, with 30 minutes between
+scans. Each feed can start one page per 250 ms and one block job per 350 ms,
+with two block workers sharing the six process-wide slots. Each job uses
+at most two public requests. Monitor `streamer_portal_archive_*` for local
+anchors, page attempts, block jobs, failed jobs, credited signers and labels.
+Embedded feeds use a bounded search near the local clock with exact results.
+
+For live memo collection the newest eligible heights run first. One job can cover many legs. Each feed
 starts at most one job per 400 ms with two in flight and a six-second deadline.
 The process allows six concurrent jobs. Failed heights back off from one minute
 to twelve hours. A new indexed leg costs one local commit read per height.

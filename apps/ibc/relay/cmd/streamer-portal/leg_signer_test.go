@@ -179,3 +179,20 @@ func TestReaderRestartAndExternalHistoryBound(t *testing.T) {
 	a.storeEvent("dst", ibc.Observation{Kind: ibc.Receive, SrcPort: "transfer", DstPort: "transfer", SrcChannel: "channel-2", DstChannel: "channel-1", Sequence: "2", Seen: now.UnixMilli() - 1, Height: 100})
 	require.Empty(t, a.work("dst", map[int64]retry{}, now))
 }
+
+func TestDelayedEmbeddedLegacyArrival(t *testing.T) {
+	k := legKey{ibc.Receive, "transfer", "channel-1", "transfer", "channel-5", "1"}
+	at := time.Now().UnixMilli()
+	j := legacyJob{at: at, guess: 15, period: 1000, keys: map[legKey]bool{k: true}}
+	h, w := j.locate("dst", func(method string, h int64) []byte {
+		if method == "commit" {
+			return []byte(fmt.Sprintf(`{"signed_header":{"header":{"height":"%d","chain_id":"dst","time":"%s"}}}`, h, time.UnixMilli(at+1000*(h-16)).UTC().Format(time.RFC3339Nano)))
+		}
+		if h == 10 {
+			return outcomes(relayResult(ibc.Receive, "transfer", "1", "0", signerA))
+		}
+		return []byte(fmt.Sprintf(`{"height":"%d","txs_results":[]}`, h))
+	})
+	require.EqualValues(t, 10, h)
+	require.Equal(t, signerA, w[k])
+}
