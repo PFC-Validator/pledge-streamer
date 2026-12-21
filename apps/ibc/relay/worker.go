@@ -19,23 +19,37 @@ import (
 )
 
 type Config struct {
-	Race         *RaceConfig       `json:"race,omitempty"`
-	ExecutionRPC string            `json:"execution_rpc,omitempty"`
-	IBCOnly      *IBCOnly          `json:"ibc_only,omitempty"`
-	Profile      string            `json:"profile,omitempty"`
-	Standby      bool              `json:"standby,omitempty"`
-	Chain        string            `json:"chain_id"`
-	Feed         string            `json:"feed"`
-	RPC          string            `json:"local_rpc"`
-	Mesh         Mesh              `json:"mesh"`
-	Peers        map[string]string `json:"peers"`
-	Routes       []ibc.Route       `json:"routes"`
-	Tx           *tx.Config        `json:"tx,omitempty"`
-	Journal      string            `json:"journal,omitempty"`
-	MaxAttempts  int               `json:"max_attempts,omitempty"`
+	Race          *RaceConfig       `json:"race,omitempty"`
+	ExecutionRPC  string            `json:"execution_rpc,omitempty"`
+	IBCOnly       *IBCOnly          `json:"ibc_only,omitempty"`
+	Profile       string            `json:"profile,omitempty"`
+	Standby       bool              `json:"standby,omitempty"`
+	Chain         string            `json:"chain_id"`
+	Feed          string            `json:"feed"`
+	RPC           string            `json:"local_rpc"`
+	Mesh          Mesh              `json:"mesh"`
+	Peers         map[string]string `json:"peers"`
+	Routes        []ibc.Route       `json:"routes"`
+	Tx            *tx.Config        `json:"tx,omitempty"`
+	Journal       string            `json:"journal,omitempty"`
+	TimeoutLimits map[string]int    `json:"timeout_limits,omitempty"`
+	MaxAttempts   int               `json:"max_attempts,omitempty"`
 }
 
 func (c Config) validate(live bool) (string, error) {
+	for channel, limit := range c.TimeoutLimits {
+		found := false
+		for _, r := range c.Routes {
+			end := ibc.End{Chain: c.Chain, Channel: channel}
+			if r.A == end || r.B == end {
+				found = true
+				break
+			}
+		}
+		if !found || limit < 1 || limit > maxJobs {
+			return "", errors.New("timeout_limits requires configured local channels and limits 1..4096")
+		}
+	}
 	if c.Race != nil && !c.Race.validAddress() {
 		return "", errors.New("race.listen requires 127.0.0.1 and an unprivileged port")
 	}
@@ -137,13 +151,14 @@ func Run(ctx context.Context, c Config, live bool) error {
 			return err
 		}
 		defer w.ledger.lock.Close()
+		w.ledger.configureQueue(c)
 	}
 	hub := &feedHub{changed: make(chan struct{})}
 	feed := n.snapshot
 	if c.Race != nil {
 		feed = hub.get
 	}
-	srv := &http.Server{Addr: c.Mesh.Listen, TLSConfig: tlsConf, Handler: peerHandler(n, feed), ReadHeaderTimeout: 3 * time.Second, ReadTimeout: 5 * time.Second, WriteTimeout: 10 * time.Second, IdleTimeout: 30 * time.Second, MaxHeaderBytes: 16384}
+	srv := &http.Server{Addr: c.Mesh.Listen, TLSConfig: tlsConf, Handler: workerHandler(n, feed, false, w.ledger), ReadHeaderTimeout: 3 * time.Second, ReadTimeout: 5 * time.Second, WriteTimeout: 10 * time.Second, IdleTimeout: 30 * time.Second, MaxHeaderBytes: 16384}
 	g, run := errgroup.WithContext(ctx)
 	g.Go(func() error {
 		err := srv.ListenAndServeTLS("", "")
@@ -180,11 +195,17 @@ func paths(routes []ibc.Route, here, peer string) []ibc.Route {
 // Schedule only actions owned by this chain. Receiving a packet is the
 // destination worker's job. Both acknowledgement and timeout belong to source.
 func jobs(r ibc.Route, local, peer ibc.Snapshot) []Job {
+	return collectJobs(r, local, peer, true)
+}
+func collectJobs(r ibc.Route, local, peer ibc.Snapshot, includeSends bool) []Job {
 	var todo []Job
 	for _, x := range []struct {
 		kind string
 		s    ibc.Snapshot
 	}{{"recv", peer}, {"ack", peer}, {"timeout", local}} {
+		if x.kind == "timeout" && !includeSends {
+			continue
+		}
 		for i := len(x.s.Events) - 1; i >= 0; i-- {
 			j := Job{x.kind, x.s.Events[i]}
 			if !matches(j, r.A, r.B) {
@@ -313,7 +334,8 @@ func (w *worker) loop(ctx context.Context) error {
 				continue
 			}
 			for _, r := range paths(w.cfg.Routes, w.cfg.Chain, v.chain) {
-				todo := jobs(r, local, v.s)
+				// Live sends already passed through observeSends before peer polling.
+				todo := collectJobs(r, local, v.s, w.ledger == nil)
 				if w.ledger != nil {
 					todo, err = w.ledger.track(r, local, v.s, todo)
 					if errors.Is(err, errQueueFull) {

@@ -5,6 +5,8 @@ package relay
 import (
 	"context"
 	"github.com/PFC-Validator/pledge-streamer/apps/ibc/relay/tx"
+	"path/filepath"
+	"strconv"
 	"testing"
 	"time"
 
@@ -65,6 +67,12 @@ func (s *simSource) execute(msgs ...sdk.Msg) {
 	s.Coordinator.CommitBlock(s.TestChain)
 }
 func TestStreamerRoundTrip(t *testing.T) {
+	for _, depth := range []int{0, maxJobs} {
+		t.Run(strconv.Itoa(depth), func(t *testing.T) { roundTrip(t, depth) })
+	}
+}
+
+func roundTrip(t *testing.T, depth int) {
 	c := sim.NewCoordinator(t, 0)
 	c.CurrentTime = time.Now().UTC().Add(-3 * time.Minute)
 	makeChain := func(id string, n uint64) *simSource {
@@ -96,24 +104,50 @@ func TestStreamerRoundTrip(t *testing.T) {
 	require.NotEmpty(t, commitment())
 	relay := func(local, peer *simSource, here, there ibc.End, kind, event string) {
 		c.CommitBlock(local.TestChain)
-		todo := jobs(ibc.Route{A: here, B: there}, local.observer.Snapshot(), peer.observer.Snapshot())
-		require.Len(t, todo, 1)
-		job := todo[0]
-		require.Equal(t, kind, job.Kind)
-		require.Equal(t, event, job.Hint.Kind)
+		r := ibc.Route{A: here, B: there}
+		stalled := ibc.Route{A: ibc.End{Chain: here.Chain, Channel: "channel-99"}, B: ibc.End{Chain: "osmosis-1", Channel: "channel-7"}}
+		l, err := openLedger(filepath.Join(t.TempDir(), "journal"), here.Chain, "sim", 1)
+		require.NoError(t, err)
+		defer l.lock.Close()
+		routes := []ibc.Route{stalled, r}
+		l.configureQueue(Config{Routes: routes})
+		for i := range depth {
+			j := Job{"timeout", ibc.Event{Src: stalled.A, Dst: stalled.B, Height: 1, Kind: ibc.Send, Sequence: strconv.Itoa(i + 1)}}
+			l.Queue[j.id()] = j
+		}
+		require.NoError(t, l.save())
+		// Feed one additional stalled send and let it leave the window.
+		if depth > 0 {
+			extra := ibc.Event{Src: stalled.A, Dst: stalled.B, Height: 2, Kind: ibc.Send, Sequence: strconv.Itoa(depth + 1)}
+			require.ErrorIs(t, l.observeSends(routes, ibc.Snapshot{Events: []ibc.Event{extra}}), errQueueFull)
+			require.NoError(t, l.observeSends(routes, ibc.Snapshot{}))
+			require.Equal(t, extra.Sequence, l.Coverage[stalled.A.Channel].FirstMissing)
+		}
+		ls, ps := local.observer.Snapshot(), peer.observer.Snapshot()
 		endpointPeer := remoteFixture(t, peer, there.Chain)
 		w := worker{cfg: Config{Tx: &tx.Config{}, Race: &RaceConfig{Gas: 1200000}}, target: local, execution: &simExecution{simSource: local}, peers: map[string]*endpoint{there.Chain: endpointPeer}, signer: local.SenderAccount.GetAddress().String()}
-		verified := newRow(job)
+		expected := collectJobs(r, ls, ps, false)
+		require.Len(t, expected, 1)
+		verified := newRow(expected[0])
 		saved := w.cfg
 		w.cfg = Config{Race: &RaceConfig{VerifyOnly: true}}
-		require.NoError(t, w.measure(t.Context(), ibc.Route{A: here, B: there}, job, &verified, nil))
+		require.NoError(t, w.measure(t.Context(), r, expected[0], &verified, nil))
 		require.Positive(t, verified.ProofMS)
 		require.Zero(t, verified.ReadyMS)
 		require.Empty(t, verified.Fee)
 		w.cfg = saved
+		start := time.Now()
+		require.NoError(t, l.observeSends(routes, ls))
+		todo, err := l.track(r, ls, ps, collectJobs(r, ls, ps, false))
+		require.NoError(t, err)
+		queued := time.Since(start)
+		require.Len(t, todo, 1)
+		job := todo[0]
+		require.Equal(t, kind, job.Kind)
+		require.Equal(t, event, job.Hint.Kind)
 		row := newRow(job)
 		var msgs []sdk.Msg
-		err := w.measure(t.Context(), ibc.Route{A: here, B: there}, job, &row, func(_ context.Context, _ tx.RPC, _ tx.Config, built []sdk.Msg, _ uint64) (tx.Result, error) {
+		err = w.measure(t.Context(), ibc.Route{A: here, B: there}, job, &row, func(_ context.Context, _ tx.RPC, _ tx.Config, built []sdk.Msg, _ uint64) (tx.Result, error) {
 			msgs = built
 			return tx.Result{}, nil
 		})
@@ -124,7 +158,12 @@ func TestStreamerRoundTrip(t *testing.T) {
 		} else {
 			require.IsType(t, &ch.MsgAcknowledgement{}, msgs[len(msgs)-1])
 		}
+		reserveStart := time.Now()
+		require.NoError(t, l.reserve(job.id(), tx.Result{TimeoutHeight: 42}))
+		attempt := time.Now()
 		local.execute(msgs...)
+
+		t.Logf("depth=%d kind=%s queue_us=%d reserve_us=%d ready_to_sim_submit_us=%d", depth, kind, queued.Microseconds(), attempt.Sub(reserveStart).Microseconds(), attempt.Sub(start).Microseconds())
 		t.Logf("%s accepted %d Streamer messages for %s", here.Chain, len(msgs), kind)
 	}
 	relay(b, a, dst, src, "recv", ibc.Send)

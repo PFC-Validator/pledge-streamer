@@ -134,7 +134,16 @@ func peerHandler(node Source, snapshot func(context.Context) (ibc.Snapshot, erro
 // The mesh always requires a verified client certificate. Only the dedicated
 // numeric-loopback server can install the local variant.
 func readOnlyHandler(node Source, snapshot func(context.Context) (ibc.Snapshot, error), local bool) http.Handler {
+	return workerHandler(node, snapshot, local, nil)
+}
+func workerHandler(node Source, snapshot func(context.Context) (ibc.Snapshot, error), local bool, journal *ledger) http.Handler {
 	mux := http.NewServeMux()
+	if journal != nil {
+		mux.HandleFunc("GET /metrics", func(w http.ResponseWriter, r *http.Request) {
+			w.Header().Set("Content-Type", "text/plain; version=0.0.4")
+			fmt.Fprint(w, journal.metrics.Load())
+		})
+	}
 	mux.HandleFunc("GET /ibc/observations", func(w http.ResponseWriter, r *http.Request) {
 		ctx := r.Context()
 		if raw := r.URL.Query().Get("after"); raw != "" && !local {

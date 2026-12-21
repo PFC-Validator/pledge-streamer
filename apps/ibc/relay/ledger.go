@@ -5,6 +5,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"sync/atomic"
 
 	"github.com/PFC-Validator/pledge-streamer/apps/ibc"
 	"github.com/PFC-Validator/pledge-streamer/apps/ibc/relay/tx"
@@ -14,6 +15,9 @@ import (
 // Reserve before signing. A lost response or crash must never grant a second
 // attempt at the same packet, or reset the operator's lifetime attempt budget.
 type ledger struct {
+	Coverage map[string]*coverage `json:"timeout_coverage,omitempty"`
+	limits   map[string]int
+	metrics  atomic.Value       // immutable Prometheus text for concurrent mesh scrapes
 	Queue    map[string]Job     `json:"queue"`
 	Outcomes map[string]outcome `json:"outcomes"`
 	scanned  int64
@@ -91,6 +95,7 @@ func (l *ledger) save() (err error) {
 	if err := syncDir(dir); err != nil {
 		return err
 	}
+	l.publishMetrics()
 	l.publishPackets()
 	return nil
 }

@@ -54,7 +54,28 @@ To run the optional read-only check on forwarded ports, set `STREAMER_TEST_CHAIN
 
 ### Timeout recovery after pruning
 
-The observer holds up to 2,048 block times and 512 events. A live source worker queues up to 4,096 outstanding jobs in its signing journal. A background writer retrieves each observed outgoing transfer from local committed results, checks its outstanding commitment and saves the exact IBC packet under `<journal>.packets/`. This works even if the peer is offline. Receives and acknowledgements still use the normal peer evidence. Unsigned clients do not create a journal.
+The observer holds up to 2,048 block times and 512 events. The live signing journal reserves 4,096 slots for receives and acknowledgements combined. Each local transfer channel has a separate allowance for open sends. A full channel keeps its existing packets and cannot consume another channel’s allowance or the receive and acknowledgement slots. A background writer retrieves each observed outgoing transfer from local committed results, checks its outstanding commitment and saves the exact IBC packet under `<journal>.packets/`. This works even if the peer is offline. Receives and acknowledgements still use the normal peer evidence. Unsigned clients do not create a journal.
+
+Set `"timeout_limits": {"channel-1": 1024, "channel-255": 2048}` in the worker configuration to override individual local channels. Values range from 1 to 4,096. The default of 4,096 preserves the former maximum for a single stalled route. It is provisional until operators measure peak open sends. Size each allowance for the peak outstanding count plus the sends expected during the longest peer outage to cover. Test beyond that fill time. A lower limit leaves existing jobs intact until they drain. Budget storage for the **sum** of the channel limits. At the default, each channel can add 264 MiB of packet records plus journal and filesystem overhead.
+
+Scrape `GET /metrics` on the live worker's mutual TLS mesh with a trusted client certificate. Watch `streamer_ibc_queue_depth` by worker and kind (`recv`, `ack`, `timeout`). Alert before `streamer_ibc_timeout_depth` reaches `streamer_ibc_timeout_limit` for a local channel. The following metrics share the `streamer_ibc_timeout_` prefix.
+
+| Metric | Meaning |
+| --- | --- |
+| `pending`, `first_pending_sequence` | Rejected sends still in the observer window and the first sequence awaiting retry. Zero means none. |
+| `recovered_total` | Rejected sends subsequently admitted. A receipt or settlement observed before admission also clears the pending entry without counting a recovery. |
+| `missing_total`, `first_missing_sequence` | Rejected sends that left the window without admission or observed settlement. The first sequence persists across restarts. Investigate increases against retained block results. A coverage gap alone cannot establish loss of funds. |
+
+To compare empty and saturated queues, run `go test -tags ibcsim -count=25 -v -run '^TestStreamerRoundTrip$' .` in `apps/ibc/relay`. Group the logged microseconds by depth and action. Each run checks receipt and acknowledgement on in-memory chains. Timing starts with the proof header available and includes admission, message preparation and durable reservation up to the call into the test chain. This local comparison excludes live signing, broadcast and the background packet writer. Repeat P1 on the target networks with those stages enabled before claiming production latency.
+
+In the local #57 exercise, all 100 actions completed across 25 runs per condition. The table shows nearest-rank p95 milliseconds. The saturated run exceeded the 5% P1 comparison threshold for both actions. The worker still rewrites and syncs the full journal for each reservation. Admission isolation alone does not guarantee latency isolation.
+
+| Action | Stalled sends | Queue | Reservation | Ready to simulated submission |
+| --- | ---: | ---: | ---: | ---: |
+| Receive | 0 | 24.83 | 14.63 | 35.64 |
+| Receive | 4,096 | 24.00 | 18.34 | 39.93 |
+| Acknowledgement | 0 | 30.04 | 17.90 | 46.48 |
+| Acknowledgement | 4,096 | 46.02 | 23.85 | 66.75 |
 
 Keep the JSON file, lock and packet directory together on the same persistent volume. The directory is private (0700) and files are private (0600). The packets include addresses, values and memos. Restrict volume and backup access like the journal itself. Budget up to 66 KiB per packet plus filesystem overhead. Back up a consistent snapshot. Never clear reservations or copy a journal to another signer.
 
