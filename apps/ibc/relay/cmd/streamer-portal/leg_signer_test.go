@@ -183,10 +183,10 @@ func TestReaderRestartAndExternalHistoryBound(t *testing.T) {
 func TestDelayedEmbeddedLegacyArrival(t *testing.T) {
 	k := legKey{ibc.Receive, "transfer", "channel-1", "transfer", "channel-5", "1"}
 	at := time.Now().UnixMilli()
-	j := legacyJob{at: at, guess: 15, period: 1000, keys: map[legKey]bool{k: true}}
+	j := legacyJob{at: at, guess: 17, period: 600, keys: map[legKey]bool{k: true}}
 	h, w := j.locate("dst", func(method string, h int64) []byte {
 		if method == "commit" {
-			return []byte(fmt.Sprintf(`{"signed_header":{"header":{"height":"%d","chain_id":"dst","time":"%s"}}}`, h, time.UnixMilli(at+1000*(h-16)).UTC().Format(time.RFC3339Nano)))
+			return []byte(fmt.Sprintf(`{"signed_header":{"header":{"height":"%d","chain_id":"dst","time":"%s"}}}`, h, time.UnixMilli(at+600*(h-18)).UTC().Format(time.RFC3339Nano)))
 		}
 		if h == 10 {
 			return outcomes(relayResult(ibc.Receive, "transfer", "1", "0", signerA))
