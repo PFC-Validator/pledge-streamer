@@ -21,15 +21,16 @@ import (
 )
 
 type Feed struct {
-	MemoRPC       string   `json:"memo_rpc,omitempty"`
-	BridgeResults bool     `json:"bridge_results,omitempty"`
-	Chain         string   `json:"chain"`
-	Name          string   `json:"name"`
-	Slug          string   `json:"slug,omitempty"`
-	Mode          string   `json:"mode"`
-	Observations  string   `json:"observations"`
-	Races         []string `json:"races,omitempty"`
-	TLS           string   `json:"tls,omitempty"`
+	ArchiveSigners bool     `json:"archive_signers,omitempty"`
+	MemoRPC        string   `json:"memo_rpc,omitempty"`
+	BridgeResults  bool     `json:"bridge_results,omitempty"`
+	Chain          string   `json:"chain"`
+	Name           string   `json:"name"`
+	Slug           string   `json:"slug,omitempty"`
+	Mode           string   `json:"mode"`
+	Observations   string   `json:"observations"`
+	Races          []string `json:"races,omitempty"`
+	TLS            string   `json:"tls,omitempty"`
 }
 type feedHealth struct {
 	Memo *memoTotals `json:"memo_collection,omitempty"`
@@ -102,6 +103,9 @@ func NewAnalytics(feeds []Feed, file string) (*Analytics, error) {
 		a.known[f.Chain] = true
 		slugs[f.Slug] = true
 		h := feedHealth{discoveryHealth: discoveryHealth{Status: "unsupported", Source: "observer"}, Chain: f.Chain, Name: f.Name, Slug: f.Slug, Mode: f.Mode, Status: "unsupported", RaceFeeds: len(f.Races)}
+		if f.ArchiveSigners && (f.MemoRPC == "" || f.Mode != "verified external") {
+			return nil, errors.New("archive_signers requires verified external mode and memo_rpc")
+		}
 		if f.MemoRPC != "" {
 			if _, err := newMemoReader(Bridge{ExecutionRPC: f.MemoRPC}, nil); err != nil {
 				return nil, err
@@ -558,6 +562,10 @@ func (a *Analytics) Run(ctx context.Context) {
 			if feed.MemoRPC != "" {
 				workers.Add(1)
 				go func() { defer workers.Done(); a.collectMemos(ctx, feed) }()
+			}
+			if feed.ArchiveSigners {
+				workers.Add(1)
+				go func() { defer workers.Done(); a.recoverArchive(ctx, feed) }()
 			}
 			if feed.Mode == "embedded" {
 				workers.Add(1)

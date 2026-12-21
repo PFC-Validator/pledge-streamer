@@ -111,7 +111,9 @@ func (a *Analytics) legacyJobs(chain string, now int64) []legacyJob {
 func (j legacyJob) locate(chain string, read func(string, int64) []byte) (int64, map[legKey]string) {
 	h := j.guess
 	tried := map[int64]bool{}
-	for range 5 {
+	var closest, distance int64
+	var previous clockPoint
+	for range 7 {
 		if h <= 0 || tried[h] {
 			break
 		}
@@ -149,7 +151,21 @@ func (j legacyJob) locate(chain string, read func(string, int64) []byte) (int64,
 		if delta < -retentionMS || delta > retentionMS {
 			return 0, nil
 		}
-		shift := int64(math.Round(float64(delta) / j.period))
+		distanceNow := int64(math.Abs(float64(delta)))
+		if closest == 0 || distanceNow < distance {
+			closest, distance = h, distanceNow
+		}
+		// A short local sample can extrapolate poorly over a day. Refine the
+		// slope from the actual headers before searching the nearest neighbours.
+		period := j.period
+		if previous.h != 0 && math.Abs(float64(previous.h-h)) >= 4 {
+			measured := float64(header.Time.UnixMilli()-previous.at) / float64(h-previous.h)
+			if measured >= 50 && measured <= 60000 {
+				period = measured
+			}
+		}
+		previous = clockPoint{header.Time.UnixMilli(), h}
+		shift := int64(math.Round(float64(delta) / period))
 		if shift == 0 || tried[h+shift] {
 			shift = 1
 			if delta < 0 {
@@ -160,6 +176,28 @@ func (j legacyJob) locate(chain string, read func(string, int64) []byte) (int64,
 			}
 		}
 		h += shift
+	}
+	// Local arrival times can be several blocks late. Clocks only pick
+	// candidates. Never assign a signer from proximity.
+	for radius := int64(1); radius <= 6 && closest > 0; radius++ {
+		for _, candidate := range []int64{closest - radius, closest + radius} {
+			if candidate <= 0 || tried[candidate] {
+				continue
+			}
+			w, ok := outcomeSigners(read("block_results", candidate), candidate)
+			if !ok {
+				continue
+			}
+			exact := map[legKey]string{}
+			for k := range j.keys {
+				if w[k] != "" {
+					exact[k] = w[k]
+				}
+			}
+			if len(exact) > 0 {
+				return candidate, exact
+			}
+		}
 	}
 	return 0, nil
 }
@@ -203,6 +241,8 @@ func (a *Analytics) recoverLegacy(ctx context.Context, chain string, m *localDis
 		}
 		if h, w := j.locate(chain, read); h > 0 {
 			credited += a.creditAt(chain, h, w, j.at)
+		} else {
+			log.Printf("legacy discovery %s unresolved clock=%d guess=%d legs=%d", chain, j.at, j.guess, len(j.keys))
 		}
 		if (i+1)%50 == 0 || i == len(jobs)-1 {
 			log.Printf("legacy discovery %s processed=%d/%d credited=%d", chain, i+1, len(jobs), credited)

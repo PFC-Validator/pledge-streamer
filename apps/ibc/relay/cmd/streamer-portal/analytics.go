@@ -412,6 +412,9 @@ func (r analyticsReport) metrics() []byte {
 	var b bytes.Buffer
 	for _, f := range r.Feeds {
 		if m := f.Memo; m != nil {
+			if m.ArchiveAnchors > 0 {
+				fmt.Fprintf(&b, "streamer_portal_archive_anchors_total{chain=%q} %d\nstreamer_portal_archive_pages_total{chain=%q} %d\nstreamer_portal_archive_blocks_total{chain=%q} %d\nstreamer_portal_archive_failures_total{chain=%q} %d\nstreamer_portal_archive_signers_total{chain=%q} %d\nstreamer_portal_archive_labels_total{chain=%q} %d\n", f.Chain, m.ArchiveAnchors, f.Chain, m.ArchivePages, f.Chain, m.ArchiveBlocks, f.Chain, m.ArchiveFailures, f.Chain, m.ArchiveSigners, f.Chain, m.ArchiveLabels)
+			}
 			fmt.Fprintf(&b, "streamer_portal_memo_headers_total{chain=%q} %d\nstreamer_portal_memo_results_total{chain=%q} %d\nstreamer_portal_memo_blocks_total{chain=%q} %d\nstreamer_portal_memo_matched_legs_total{chain=%q} %d\nstreamer_portal_memo_failures_total{chain=%q} %d\n", f.Chain, m.Headers, f.Chain, m.Results, f.Chain, m.Blocks, f.Chain, m.Matched, f.Chain, m.Failures)
 		}
 		up := 0
