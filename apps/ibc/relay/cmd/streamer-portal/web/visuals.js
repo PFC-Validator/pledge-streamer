@@ -103,7 +103,7 @@ export function spark(series, col, key) {
 
 export function plot(host, series, key, hidden, period) {
   const w = Math.max(240, host.clientWidth),
-    h = w < 450 ? 180 : 210
+    h = host.closest('.hero:has(.chain-flow)') ? host.clientHeight : w < 450 ? 180 : 210
   const x = (i) => 36 + (i * (w - 46)) / 23
   const vals = series
     .flatMap((p) => legs.filter((l) => !hidden.has(l)).map((l) => p[l][key]))
@@ -365,7 +365,7 @@ export function orbit(chains, paths, total, name, href, animate = true) {
 }
 
 // Each lane follows the original send, including when both directions share a channel pair.
-export function chainFlow(id, paths, name, href, animate, page = 0) {
+export function chainFlow(id, paths, name, href, animate, page = 0, signing = new Map()) {
   const links = new Map()
   let incoming = 0,
     outgoing = 0
@@ -396,13 +396,20 @@ export function chainFlow(id, paths, name, href, animate, page = 0) {
     if (inbound) incoming += count
     else outgoing += count
   }
+  for (const peer of signing.keys()) {
+    if (!links.has(peer)) links.set(peer, { peer, count: 0 })
+  }
   if (!links.size) return '<p class="blank">No routes match the current filters.</p>'
-  const pages = Math.ceil(links.size / 3)
+  const sorted = [...links.values()].sort(
+    (a, b) => b.count - a.count || name(a.peer).localeCompare(name(b.peer)),
+  )
+  const pinned = sorted.filter((r) => signing.has(r.peer))
+  const other = sorted.filter((r) => !signing.has(r.peer))
+  const pages = Math.max(1, Math.ceil(other.length / 3))
   page = Math.max(0, Math.min(page, pages - 1))
-  const rows = [...links.values()]
-    .sort((a, b) => b.count - a.count || name(a.peer).localeCompare(name(b.peer)))
-    .slice(page * 3, page * 3 + 3)
-  const height = Math.max(264, rows.length * 88),
+  const visible = other.slice(page * 3, page * 3 + 3)
+  const rows = [...pinned, ...visible]
+  const height = Math.max(264, (pinned.length + Math.min(3, other.length)) * 76),
     mid = height / 2
   const peak = Math.max(
     1,
@@ -412,7 +419,8 @@ export function chainFlow(id, paths, name, href, animate, page = 0) {
     if (!p) return ''
     const offset = inbound ? -13 : 13,
       end = y + offset,
-      start = mid + offset * 0.64 + (y - mid) * 0.17
+      // Keep the origin inside the hub's 34-unit radius even on tall maps.
+      start = mid + offset * 0.64 + (y - mid) * (22 / mid)
     const path = inbound
       ? `M301 ${end} H236 C165 ${end} 162 ${start} 67 ${start}`
       : `M67 ${start} C162 ${start} 165 ${end} 236 ${end} H301`
@@ -437,25 +445,35 @@ export function chainFlow(id, paths, name, href, animate, page = 0) {
       const one = [inc, out].some((p) => p?.coverage === 'partial')
       const url = peer === 'unknown' ? href(inc || out) : '#chain/' + encodeURIComponent(peer)
       const title = name(peer)
+      const relay = signing.has(peer)
+      const idle = !inc && !out
+      const status = signing.get(peer) ? 'No packets seen' : 'No matched feed'
+      const line = idle
+        ? `<g class="idle-lane"><path d="M67 ${mid} C162 ${mid} 165 ${y} 295 ${y}" stroke="#74899f" fill="none"/>
+          <rect x="163" y="${y - 11}" width="118" height="22" rx="6" fill="#101c29"/>
+          <text x="222" y="${y + 4}" text-anchor="middle">${status}</text></g>`
+        : ''
       const display =
         peer === 'unknown'
           ? 'Ch. ' + String(inc?.destination_channel || out.source_channel).replace('channel-', '')
           : title
       return (
+        line +
         lane(inc, y, true, i) +
         lane(out, y, false, i) +
-        `<a href="${url}" transform="translate(314 ${y})" aria-label="Open ${title} ${peer === 'unknown' ? 'route' : 'dashboard'}"><title>${title}</title>
+        `<a class="flow-peer${relay ? ' is-signing' : ''}" href="${url}" transform="translate(314 ${y})" aria-label="Open ${title} ${peer === 'unknown' ? 'route' : 'dashboard'}${relay ? ' · Signing peer' : ''}${idle ? ' · ' + status : ''}"><title>${title}${relay ? ' · Signing peer' : ''}</title>
   <circle class="ring" r="22" ${one ? 'stroke-dasharray="5 3"' : ''} stroke="${one ? inks[2] : tint(peer)}" fill="#111e30"/>${mark(peer)}
+  ${relay ? '<circle cx="16" cy="-14" r="5" fill="var(--mint)" stroke="#101823" stroke-width="2"/>' : ''}
   <text class="chainname" text-anchor="middle" y="39" ${display.length > 13 ? 'textLength="105" lengthAdjust="spacingAndGlyphs"' : ''}>${display}</text></a>`
       )
     })
     .join('')
-  return `<div class="chain-map"><svg class="orbit" viewBox="0 0 374 ${height}" style="height:${height}px" role="group" aria-label="Packets observed to and from ${name(id)}">
+  return `${pinned.length ? `<div class="signing-key">${fmt(pinned.length)} signing peer${pinned.length === 1 ? '' : 's'}</div>` : ''}<div class="chain-map"><svg class="orbit" viewBox="0 0 374 ${height}" style="aspect-ratio:374/${height};max-height:${height}px" role="group" aria-label="Packets observed to and from ${name(id)}">
  ${nodes}<g transform="translate(62 ${mid})">
  <circle r="43" fill="none" stroke="${tint(id)}" stroke-opacity=".3" stroke-dasharray="2 5"/>
  <circle r="34" fill="#111e30" stroke="${tint(id)}"/><g transform="scale(1.55)">${mark(id)}</g>
  <text class="chainname" y="60" text-anchor="middle">${name(id)}</text></g></svg></div>
- ${pages > 1 ? `<div class="map-nav"><button class="link" data-action="map" data-val="prev" data-page="${page - 1}" ${page ? '' : 'disabled'}>Previous</button><span>Links ${page * 3 + 1}–${page * 3 + rows.length} of ${links.size}</span><button class="link" data-action="map" data-val="next" data-page="${page + 1}" ${page === pages - 1 ? 'disabled' : ''}>Next</button></div>` : ''}
+ ${pages > 1 ? `<div class="map-nav"><button class="link" data-action="map" data-val="prev" data-page="${page - 1}" ${page ? '' : 'disabled'}>Previous</button><span>${pinned.length ? 'Other links' : 'Links'} ${page * 3 + 1}–${page * 3 + visible.length} of ${other.length}</span><button class="link" data-action="map" data-val="next" data-page="${page + 1}" ${page === pages - 1 ? 'disabled' : ''}>Next</button></div>` : ''}
  <div class="routekey"><span><b class="mint">← ${fmt(incoming)}</b> Inbound</span><span>Outbound <b class="gold">${fmt(outgoing)} →</b></span></div>`
 }
 

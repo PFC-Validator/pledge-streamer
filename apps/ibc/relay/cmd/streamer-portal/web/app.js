@@ -1,5 +1,5 @@
 import { relayBoard, pathBoard, compareLink } from './comparison.js'
-import { chainReport, chainLinks, readReport, reportURL } from './chain-report.js'
+import { chainReport, relayChannels, chainLinks, readReport, reportURL } from './chain-report.js'
 const sharedChain = document.body.dataset.report
 const shared = readReport(sharedChain ? location.search : '')
 const compare = {pair:'all',direction:'both',leg:shared.leg,sort:shared.sort,scope:shared.scope}
@@ -188,9 +188,22 @@ motion.addEventListener('change', () => {
 })
 function chainPanel(id, paths) {
   paths = paths.filter((p) => matches(p, routes.filter, routes.search, name))
+  // Match transfer endpoints against the same controls as observed paths.
+  // Keep configuration separate so it cannot inflate route or packet totals.
+  const signing = new Map()
+  for (const { a, b, measured } of relayChannels(d, id)) {
+    const [here, there] = a.chain === id ? [a, b] : [b, a]
+    const endpoints = {
+      source: id, destination: there.chain,
+      source_channel: here.channel, destination_channel: there.channel,
+      source_port: 'transfer', destination_port: 'transfer',
+    }
+    if (!matches(endpoints, routes.filter, routes.search, name)) continue
+    signing.set(there.chain, !!measured || !!signing.get(there.chain))
+  }
   const canMove = !motion.matches && !offline && paths.some((p) => p.packet_count || p.sent)
   return `<section class="panel network chain-flow"><div class="heading"><h2>Packet flow</h2>${canMove ? `<button data-action="motion" class="flat">${paused ? 'Resume' : 'Pause'} animation</button>` : ''}</div>
- ${key(paths)}${routes.filter !== 'all' || routes.search ? '<button class="link reset-map" data-action="reset-map">Show all routes</button>' : ''}${chainFlow(id, paths, name, href, canMove && !paused, mapPage)}</section>`
+ ${key(paths)}${routes.filter !== 'all' || routes.search ? '<button class="link reset-map" data-action="reset-map">Show all routes</button>' : ''}${chainFlow(id, paths, name, href, canMove && !paused, mapPage, signing)}</section>`
 }
 function chainStats(r) {
   return `<div class="panel chain-summary"><span>Observed here</span><span>Sent <b>${fmt(r.sent)}</b></span>${legs.map((l, i) => `<span>${labels[i]} <b>${fmt(r[l].count)}</b> · ${fmt(r[l].samples)} timed</span>`).join('')}<span>Timeouts <b>${fmt(r.timeouts)}</b></span></div>`
@@ -657,7 +670,10 @@ document.addEventListener('input', (e) => {
     const temp = document.createElement('div')
     temp.innerHTML = board('paths', rows, 'Route dashboard') + (kind === 'chain' ? chainPanel(id, rows) : '')
     $('#route-results').replaceWith(temp.querySelector('#route-results'))
-    if (kind === 'chain') $('.chain-flow').replaceWith(temp.querySelector('.chain-flow'))
+    if (kind === 'chain') {
+      $('.chain-flow').replaceWith(temp.querySelector('.chain-flow'))
+      draw()
+    }
     return
   }
   if (!e.target.matches('.search')) return

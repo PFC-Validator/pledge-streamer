@@ -230,3 +230,25 @@ test('peer checks show the affected end and local channel first, outside the sig
   assert.match(html, /Relay channels · 1/)
   assert.equal(channelRows(d, 'b', 'ack', 'relay').length, 1)
 })
+
+test('preview shows all local signing peers, combining parallel channels only once', () => {
+  const channels = ['a', 'c', 'd', 'e', 'f', 'a'].map((peer, i) => ({
+    a: { chain: peer, channel: 'channel-' + (i + 1) },
+    b: { chain: 'b', channel: 'channel-' + (i + 2) },
+    measured: true,
+  }))
+  channels.push({ a: { chain: 'g', channel: 'channel-9' }, b: pair.b, relay_on: 'g' })
+  const d = {
+    ...data,
+    paths: [path, { ...path, source_channel: 'channel-6', destination_channel: 'channel-7' }],
+    relay_comparison: { channels },
+  }
+  const html = chainReport(d, { chain: 'b' }, readReport(''), String, () => '#test', () => true, false)
+  const preview = html.split('class="report-lanes"')[1].split('class="scope-caption"')[0]
+  assert.equal(preview.match(/class="report-lane is-relay"/g).length, 5)
+  assert.match(preview, /2 channels/)
+  assert.match(preview, /0 \/ 6/)
+  assert.equal(preview.match(/class="pulse"/g).length, 1)
+  assert.match(preview, /5 signing peers/)
+  assert.equal(html.match(/class="channel-report-row is-relay"/g).length, 6)
+})

@@ -1022,10 +1022,34 @@ footer span:first-child {
 }
 .chain-map {
   position: relative;
-  overflow: auto;
-  max-height: 270px;
   margin: 8px 0;
 }
+.chain-map .orbit {
+  height: auto;
+}
+.signing-key {
+  position: relative;
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  margin: 6px 24px;
+  color: var(--mint);
+  font-size: 13px;
+}
+.signing-key::before {
+  content: '';
+  width: 7px;
+  height: 7px;
+  background: currentColor;
+  border-radius: 50%;
+}
+.chain-map .idle-lane text { fill: #bccbda; font: 12px var(--mono); }
+.hero:has(.chain-flow) > .panel:first-child {
+  display: flex;
+  flex-direction: column;
+}
+.hero:has(.chain-flow) .chart { flex: 1 0 210px; }
+.hero:has(.chain-flow) .chart > svg { position: absolute; inset: 0; height: 100%; }
 .chain-map .lane text {
   font: 600 13px var(--mono);
 }

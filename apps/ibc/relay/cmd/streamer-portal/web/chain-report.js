@@ -28,7 +28,7 @@ export function chainLinks(feeds, name) {
     .join('')}</div>`
 }
 
-function relayChannels(d, chain) {
+export function relayChannels(d, chain) {
   return (d.relay_comparison?.channels || []).filter(
     (c) => [c.a.chain, c.b.chain].includes(chain) && (!c.relay_on || c.relay_on === chain),
   )
@@ -138,28 +138,41 @@ function channelScore(r, leg) {
 }
 
 function lanes(rows, id, name, leg, href) {
-  // Show different signing peers before filling the preview with parallel channels.
-  const first = new Map()
+  // Aggregate the selected local leg across parallel signing channels.
+  // An aggregate must not link to just one of the underlying paths.
+  const peers = new Map()
   for (const row of rows) {
-    if (row.relay && !first.has(row.peer)) first.set(row.peer, row)
+    if (!row.relay) continue
+    const group = peers.get(row.peer)
+    if (!group) {
+      peers.set(row.peer, { ...row, size: 1 })
+      continue
+    }
+    group.size++
+    group.won += row.won
+    group.count += row.count
+    group.measured &&= row.measured
+    group.p = null
   }
-  const chosen = [...first.values(), ...rows.filter((r) => first.get(r.peer) !== r)].slice(0, 3)
+  const chosen = peers.size
+    ? [...peers.values()].sort((a, b) => b.count - a.count)
+    : rows.slice(0, 3)
   if (!chosen.length) return ''
   return `<div class="report-lanes">
-    <div class="lane-label">Streamer wins / total ${rows.length > 3 ? '<button class="link" data-action="all-channels">View all ' + fmt(rows.length) + ' channels ↓</button>' : ''}</div>
+    <div class="lane-label">Streamer wins / total ${rows.length > chosen.length || rows.length > 3 ? '<button class="link" data-action="all-channels">View all ' + fmt(rows.length) + ' channels ↓</button>' : ''}</div>
     ${chosen
       .map(
         (r) => `${channelTag(r, 'report-lane', href)}
-       <span>${name(id)}<small>${esc(r.channel)}</small></span>
+       <span>${name(id)}<small>${r.size > 1 ? fmt(r.size) + ' channels' : esc(r.channel)}</small></span>
        <svg class="lane-stream" viewBox="0 0 160 36" preserveAspectRatio="none" aria-hidden="true">
        ${[-1, 0, 1].map((i) => `<path d="M0 18 C50 ${18 + 22 * i} 110 ${18 - 22 * i} 160 18" />`).join('')}
        ${r.count ? '<path class="pulse" d="M160 18 C110 18 50 18 0 18"/>' : ''}</svg>
-       <span class="lane-peer">${logo(r.peer)}<span>${name(r.peer)}<small>${esc(r.other)}</small></span></span>
+       <span class="lane-peer">${logo(r.peer)}<span>${name(r.peer)}<small>${r.size > 1 ? 'Combined' : esc(r.other)}</small></span></span>
        <span class="lane-count">${channelScore(r, leg)}<small>${relayLabel(r)}</small></span>
      ${r.p ? '</a>' : '</div>'}`,
       )
       .join('')}
-     <small>${leg === 'receive' ? 'Packets received on ' : 'ACKs returned to '}${name(id)} · Lines show direction</small>
+     <small>${leg === 'receive' ? 'Packets received on ' : 'ACKs returned to '}${name(id)} · ${peers.size ? fmt(peers.size) + (peers.size === 1 ? ' signing peer' : ' signing peers') : 'Lines show direction'}</small>
    </div>`
 }
 

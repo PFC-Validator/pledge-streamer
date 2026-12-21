@@ -65,3 +65,40 @@ test('one Hub entry across ports, directions and pages with local logos and sepa
   ])
   assert.equal(remoteChains([{ chain: 'phoenix-1' }, { chain: id }], rows).length, 2)
 })
+
+test('signing peers stay visible on every page without inventing activity, routes or counts', () => {
+  const peers = new Map([['secret-4', true], ['a', true], ['b', true], ['c', true], ['d', false]])
+  const paths = [
+    send('a', 'hub', 3, 1, 2),
+    send('a', 'hub', 4, 4, 5),
+    ...['x', 'y', 'z', 'w'].map((peer, n) => send('hub', peer, 100, n, n + 10)),
+  ]
+  const map = (rows, page) => chainFlow('hub', rows, String, () => '#route', true, page, peers)
+  const idle = map([], 0)
+  assert.equal(idle.match(/class="idle-lane"/g).length, 5)
+  assert.match(idle, /No matched feed/)
+  assert.match(idle, /No packets seen/)
+  assert.doesNotMatch(idle, /animateMotion|#route|NaN|undefined|Next/)
+  assert.match(idle, /← 0<\/b> Inbound/)
+  for (const page of [0, 1]) {
+    const view = map(paths, page)
+    assert.equal(view.match(/class="flow-peer is-signing"/g).length, 5)
+    assert.equal(view.match(/class="idle-lane"/g).length, 4)
+    assert.equal(view.match(/Open secret-4 dashboard/g).length, 1)
+    assert.equal(view.match(/Open a dashboard/g).length, 1)
+    assert.match(view, /← 7<\/b> Inbound/)
+    assert.match(view, /400 →<\/b>/)
+    assert.match(view, /#chain\/hub\/peer\/a/)
+    assert.equal(view.match(/<animateMotion/g).length, page ? 2 : 4)
+  }
+})
+
+test('the outermost lanes still touch the hub with six signing peers and three other links', () => {
+  const rows = Array.from({ length: 9 }, (_, i) => send('hub', 'peer' + i, 1, i, i + 1))
+  const signing = new Map(rows.slice(0, 6).map((r) => [r.destination, true]))
+  const html = chainFlow('hub', rows, String, () => '#path', false, 0, signing)
+  const mid = Number(html.match(/viewBox="0 0 374 (\d+)"/)[1]) / 2
+  const origins = [...html.matchAll(/M67 ([\d.]+) C162/g)]
+  assert.ok(origins.length >= 9)
+  for (const [, y] of origins) assert.ok(Math.abs(Number(y) - mid) < 33)
+})
