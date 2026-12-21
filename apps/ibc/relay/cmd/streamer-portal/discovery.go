@@ -305,7 +305,7 @@ func (a *Analytics) discovered(report *analyticsReport, begin, now int64, source
 		}
 		score := &discoveredScore{discoveredPath: p, Coverage: "partial", SourceName: name(p.Source), DestinationName: name(p.Destination)}
 		wallets := signerIndex{}
-		credit := func(chain, signer, memo, evidence string, ack bool, value *int64, at int64) {
+		credit := func(chain, signer, memo, evidence string, ack bool, value *int64, at, height int64, position int) {
 			if chains[chain] == nil {
 				return
 			}
@@ -335,6 +335,7 @@ func (a *Analytics) discovered(report *analyticsReport, begin, now int64, source
 			if p.SourcePort == "transfer" && p.DestinationPort == "transfer" {
 				report.Comparison.add(p.packetPath, chain, software, ack, value, at)
 			}
+			chains[chain].Operations.index(height, position, software)
 			chains[chain].Market.add(software, ack, value)
 			if scope != nil {
 				scope.add(software, ack, value)
@@ -369,6 +370,9 @@ func (a *Analytics) discovered(report *analyticsReport, begin, now int64, source
 				src = true
 			}
 			if t.Timeout > begin {
+				if c := chains[p.Source]; c != nil {
+					c.Operations.TimeoutAge.add(measured(t.Send, t.Timeout))
+				}
 				record(p.Source, t.Timeout, func(s *stats) { s.Timeouts++ })
 				src = true
 			}
@@ -376,7 +380,7 @@ func (a *Analytics) discovered(report *analyticsReport, begin, now int64, source
 				if t.RecvHeight == 0 && chains[p.Destination] != nil {
 					chains[p.Destination].MissingHeight++
 				}
-				credit(p.Destination, t.RecvSigner, t.RecvMemo, t.RecvEvidence, false, measured(t.Send, t.Recv), t.Recv)
+				credit(p.Destination, t.RecvSigner, t.RecvMemo, t.RecvEvidence, false, measured(t.Send, t.Recv), t.Recv, t.RecvHeight, t.RecvPosition)
 				record(p.Destination, t.Recv, func(s *stats) { s.Receive.add(measured(t.Send, t.Recv)) })
 				dst = true
 			}
@@ -387,7 +391,7 @@ func (a *Analytics) discovered(report *analyticsReport, begin, now int64, source
 				if t.AckHeight == 0 && chains[p.Source] != nil {
 					chains[p.Source].MissingHeight++
 				}
-				credit(p.Source, t.AckSigner, t.AckMemo, t.AckEvidence, true, measured(t.Written, t.Ack), t.Ack)
+				credit(p.Source, t.AckSigner, t.AckMemo, t.AckEvidence, true, measured(t.Written, t.Ack), t.Ack, t.AckHeight, t.AckPosition)
 				record(p.Source, t.Ack, func(s *stats) {
 					s.Ack.add(measured(t.Written, t.Ack))
 					src = true

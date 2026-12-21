@@ -318,3 +318,29 @@ export function chainReport(d, r, state, name, href, fresh, paused) {
     <button class="link report-motion" data-action="motion">${paused ? 'Resume' : 'Pause'} animation</button></div>
     </section>${channelList(rows, leg, scopeName, name, href)}${scopeName === 'contracts' ? '' : coverageGaps(d, id, name)}`
 }
+
+// Positions are local to a block and a chain. Only the server groups them.
+// Summing per-chain results keeps the overview independent of packet pagination.
+export function operationPanel(chains) {
+  const rows = chains.filter(c => c.operations)
+  if (!rows.length) return ''
+  const sum = fn => rows.reduce((n, c) => n + fn(c), 0)
+  const indexed = sum(c => c.operations.indexed_legs)
+  const legs = sum(c => c.receive.count + c.ack.count)
+  const batches = sum(c => c.operations.batches)
+  const batched = sum(c => c.operations.batched_legs)
+  const streamer = sum(c => c.operations.streamer_batches)
+  const timeouts = sum(c => c.timeouts)
+  const age = rows.length === 1 ? rows[0].operations.timeout_age : null
+  const timed = sum(c => c.operations.timeout_age.samples)
+  const block = (label, value, note) => `<div><span>${label}</span><b>${value}</b><small>${note}</small></div>`
+  return `<section class="panel box operations"><h2>Batches and timeouts</h2>
+    <div class="op-grid">
+      ${block('Observed batches', indexed ? fmt(batches) : '—', indexed ? fmt(batched) + ' receives and ACKs grouped' : 'No transaction positions')}
+      ${block('Streamer batches', indexed ? fmt(streamer) : '—', 'All grouped legs attributed to Streamer')}
+      ${block('Transaction coverage', legs ? percent(indexed, legs) : '—', fmt(indexed) + ' of ' + fmt(legs) + ' legs located')}
+      ${block('Timeouts', fmt(timeouts), age?.samples ? 'Median ' + fmt(age.p50_ms / 1000) + 's from send · ' + fmt(timed) + ' timed' : fmt(timed) + ' with a known send time')}
+    </div>
+    <small>Each batch is one committed transaction with at least two observed receives or ACKs. Missing positions can hide batches. Timeouts cover all operators on the sending chain.</small>
+  </section>`
+}

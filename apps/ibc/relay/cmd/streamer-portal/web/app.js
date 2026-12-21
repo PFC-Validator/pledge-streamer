@@ -1,5 +1,5 @@
 import { relayBoard, pathBoard, compareLink } from './comparison.js'
-import { chainReport, relayChannels, chainLinks, flowURL, readReport, reportURL } from './chain-report.js'
+import { operationPanel, chainReport, relayChannels, chainLinks, flowURL, readReport, reportURL } from './chain-report.js'
 const sharedChain = document.body.dataset.report
 const shared = readReport(location.search)
 const compare = {pair:'all',direction:'both',leg:shared.leg,sort:shared.sort,scope:shared.scope}
@@ -453,7 +453,7 @@ function render(quiet = false) {
             offline ? 'offline' : feed(id)?.discovery_status || 'unsupported',
           ) + softwarePanel(r, name) + leaderboard()
         : `<div class="hero">${chart(r, false)}${kind === 'chain' ? chainPanel(a, paths) : summary(r)}</div>` +
-          (kind === 'chain' ? chainStats(r) : '') +
+          (kind === 'chain' ? chainStats(r) + operationPanel([r]) : '') +
           (kind === 'chain' ? board('paths', paths, 'Route dashboard') : '') +
           (kind === 'path' ? pathBoard(r, compare, fresh(a) && fresh(b)) : '') +
           softwarePanel(currentScope, name) +
@@ -470,6 +470,7 @@ function render(quiet = false) {
   else
     html =
       `<div class="hero">${chart(d.total)}${flow()}</div>` +
+      operationPanel(d.chains) +
       peers() +
       compareLink(d.relay_comparison) +
       softwarePanel(d, name, true) +
