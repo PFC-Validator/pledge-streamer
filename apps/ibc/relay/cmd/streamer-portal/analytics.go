@@ -189,6 +189,7 @@ type pathScore struct {
 	signers  signerIndex
 }
 type chainScore struct {
+	Market        softwareTotals `json:"market"`
 	Contracts     softwareTotals `json:"contracts"`
 	Transfers     softwareTotals `json:"transfers"`
 	MissingHeight int            `json:"legs_without_height"`
@@ -249,7 +250,7 @@ func (a *Analytics) report(now, window int64, source, destination string) analyt
 			h.Memo = &m
 		}
 		report.Feeds = append(report.Feeds, h)
-		row := &chainScore{Contracts: softwareTotals{}, Transfers: softwareTotals{}, Chain: f.Chain, signers: signerIndex{}}
+		row := &chainScore{Market: softwareTotals{}, Contracts: softwareTotals{}, Transfers: softwareTotals{}, Chain: f.Chain, signers: signerIndex{}}
 		row.init(begin, width)
 		chains[f.Chain] = row
 		report.Chains = append(report.Chains, row)
@@ -321,6 +322,7 @@ func (a *Analytics) report(now, window int64, source, destination string) analyt
 				return
 			}
 			if signer == "" {
+				chains[chain].Market.add("Unknown", ack, value)
 				chains[chain].Transfers.add("Unknown", ack, value)
 				report.Comparison.add(p.packetPath, chain, "Unknown", ack, value)
 				return
@@ -329,6 +331,7 @@ func (a *Analytics) report(now, window int64, source, destination string) analyt
 			path.signers.add(chain, signer, ack, value)
 			chains[chain].signers.add(chain, signer, ack, value)
 			software := a.creditLeg(discoveredPath{packetPath: p.packetPath}, chain, signer, memo, sample, evidence, ack, value, &report.attribution, &path.attribution, &chains[chain].attribution)
+			chains[chain].Market.add(software, ack, value)
 			chains[chain].Transfers.add(software, ack, value)
 			report.Comparison.add(p.packetPath, chain, software, ack, value)
 		}
@@ -340,6 +343,7 @@ func (a *Analytics) report(now, window int64, source, destination string) analyt
 	report.Total = total.stats
 	report.Series = total.Series
 	for _, row := range report.Chains {
+		row.Market.finish()
 		row.Transfers.finish()
 		row.Contracts.finish()
 		row.Relayers = row.signers.list()

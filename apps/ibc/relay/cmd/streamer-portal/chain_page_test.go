@@ -44,9 +44,16 @@ func TestTransferComparisonsByExecutionChain(t *testing.T) {
 	a.discovery.packets[p] = map[uint64]packetTimes{1: {Recv: 3000, RecvSigner: "z", RecvMemo: "Hermes"}, 2: {Recv: 3200}}
 	p.SourcePort = "wasm.contract"
 	a.discovery.packets[p] = map[uint64]packetTimes{3: {Recv: 3600, RecvSigner: "t", RecvMemo: "Hermes"}}
+	p.SourcePort = "custom"
+	a.discovery.packets[p] = map[uint64]packetTimes{4: {Recv: 3900, RecvSigner: "!"}}
 	rep := a.report(10000, 8000, "", "")
 	ch := rep.Chains[0]
-	require.Equal(t, 5, ch.Receive.Count)
+	require.Equal(t, 6, ch.Receive.Count)
+	require.Equal(t, 4, ch.Market["Unknown"].Receive.Count)
+	require.Equal(t, 2, ch.Market["Unknown"].Receive.Samples)
+	require.Equal(t, 2, ch.Market["Hermes"].Receive.Count)
+	require.Equal(t, 2, ch.Market["Streamer"].Ack.Count)
+	require.EqualValues(t, 650, *ch.Market["Streamer"].Ack.P50)
 	require.Equal(t, 1, ch.Contracts["Hermes"].Receive.Count)
 	require.Equal(t, 0, ch.Contracts["Hermes"].Receive.Samples)
 	require.Equal(t, 1, ch.Transfers["Hermes"].Receive.Count)
