@@ -1,7 +1,7 @@
 import { relayBoard, pathBoard, compareLink } from './comparison.js'
-import { chainReport, relayChannels, chainLinks, readReport, reportURL } from './chain-report.js'
+import { chainReport, relayChannels, chainLinks, flowURL, readReport, reportURL } from './chain-report.js'
 const sharedChain = document.body.dataset.report
-const shared = readReport(sharedChain ? location.search : '')
+const shared = readReport(location.search)
 const compare = {pair:'all',direction:'both',leg:shared.leg,sort:shared.sort,scope:shared.scope}
 import { registryEntry } from './registry.js'
 import { routeID, badge, channels, routeTotals, matches, observedPanel, routeList } from './coverage.js'
@@ -101,14 +101,16 @@ function chart(r, configured = true) {
 function draw() {
   if ($('#chart')) plot($('#chart'), series, metric, hidden, period)
 }
-function key(rows) {
+function key(rows, overview = false) {
   const totals = routeTotals(rows)
-  return `<div class="map-key">${badge({})} ${fmt(totals.full)} ${badge({ coverage: 'partial' })} ${fmt(totals.partial)}</div>`
+  return `<div class="map-key">${badge({})} ${fmt(totals.full)} ${badge({ coverage: 'partial' })} ${fmt(totals.partial)}${overview ? '<span class="idle-key" title="Signing connection without an observed route">Idle</span>' : ''}</div>`
 }
+const chainURL = (id, filter, peer) => flowURL(feed(id), id, period, filter, peer)
+const flowRoute = (p) => '/' + (period === '24h' ? '' : '?window=' + period) + href(p)
 function flow() {
   return `<section class="panel network"><div class="heading"><h2>Packet flow</h2><a class="link" href="#overview/paths">${fmt(allPaths.length)} routes ${icon('next')}</a></div>
-${orbit(d.chains, allPaths, allPaths.length, name, href, !motion.matches && !paused && !offline)}
-${key(allPaths)}
+${orbit(d.chains, allPaths, allPaths.length, name, flowRoute, !motion.matches && !paused && !offline, chainURL, d.relay_comparison?.channels)}
+${key(allPaths, true)}
 <div class="routekey"><span>${!motion.matches ? `<button class="flat" data-action="motion">${paused ? 'Resume' : 'Pause'} animation</button>` : ''}</span><a href="#packets">Inspect packets ${icon('next')}</a></div></section>`
 }
 function peers() {
@@ -120,7 +122,7 @@ function peers() {
     .slice(0, expandedPeers ? rows.length : 6)
     .map(
       ([id, n]) =>
-        `<a href="#chain/${encodeURIComponent(id)}" title="${esc(id)}">${logo(id)}<span><strong>${name(id)}</strong><small>${fmt(n)} ${n === 1 ? 'packet' : 'packets'}</small></span></a>`,
+        `<a href="${chainURL(id)}" title="${esc(id)}">${logo(id)}<span><strong>${name(id)}</strong><small>${fmt(n)} ${n === 1 ? 'packet' : 'packets'}</small></span></a>`,
     )
     .join('')}</div></section>`
 }
@@ -203,7 +205,7 @@ function chainPanel(id, paths) {
   }
   const canMove = !motion.matches && !offline && paths.some((p) => p.packet_count || p.sent)
   return `<section class="panel network chain-flow"><div class="heading"><h2>Packet flow</h2>${canMove ? `<button data-action="motion" class="flat">${paused ? 'Resume' : 'Pause'} animation</button>` : ''}</div>
- ${key(paths)}${routes.filter !== 'all' || routes.search ? '<button class="link reset-map" data-action="reset-map">Show all routes</button>' : ''}${chainFlow(id, paths, name, href, canMove && !paused, mapPage, signing)}</section>`
+ ${key(paths)}${routes.filter !== 'all' || routes.search ? '<button class="link reset-map" data-action="reset-map">Show all routes</button>' : ''}${chainFlow(id, paths, name, flowRoute, canMove && !paused, mapPage, signing, chainURL)}</section>`
 }
 function chainStats(r) {
   return `<div class="panel chain-summary"><span>Observed here</span><span>Sent <b>${fmt(r.sent)}</b></span>${legs.map((l, i) => `<span>${labels[i]} <b>${fmt(r[l].count)}</b> · ${fmt(r[l].samples)} timed</span>`).join('')}<span>Timeouts <b>${fmt(r.timeouts)}</b></span></div>`
@@ -397,6 +399,11 @@ function render(quiet = false) {
   document.title = report ? feed(a).name + ' IBC performance · Streamer' : 'ibc.pfc.zone · Streamer IBC'
   $('#top').innerHTML =
     `<div class="headline"><div>${detail ? `<a class="crumb" href="#overview/${kind === 'chain' ? 'chains' : 'paths'}">← ${kind === 'chain' ? 'Chain' : 'Route'} dashboard</a>` : ''}<h1>${report?title+' IBC performance':title}</h1>${status(report)}${report?'<small class="report-id">'+esc(a)+'</small>':''}</div><div class="tools">${copy}${form ? '' : buttons({ '1h': '1h', '6h': '6h', '24h': '24h', '7d': '7d' }, period, 'window')}<button class="square" data-action="refresh" aria-label="Refresh">${icon('refresh')}</button></div></div>`
+  if (report && sharedChain && sharedChain !== a && !b) {
+    // Repair old cross-chain bookmarks with the wrong page metadata.
+    location.replace(chainURL(a))
+    return
+  }
   if (report && sharedChain && !location.hash) {
     history.replaceState(null,'',reportURL(report.slug,compare,period))
   }
@@ -689,7 +696,7 @@ function navigate() {
   const [kind, a] = route()
   if (kind==='chain') {
     const state=readReport(sharedChain && !location.hash ? location.search : '')
-    compare.scope=state.scope
+    compare.scope = route()[2] === 'signing' ? 'relay' : state.scope
     compare.leg=state.leg
     compare.sort=state.sort
     if(sharedChain && !location.hash) period=state.period
@@ -704,9 +711,14 @@ function navigate() {
   scrollTo(0, 0)
   $('#main').focus()
   update().then(() => {
+    const [, current, filter, peer] = route()
+    if (kind === 'chain' && current === a && filter === 'signing') {
+      const row = [...document.querySelectorAll('.channel-report-row.is-relay')].find((r) => r.dataset.peer === peer)
+      row?.scrollIntoView({ block: 'center' })
+    }
     if (
       (kind === 'overview' && a === 'paths' && location.hash === '#overview/paths') ||
-      (kind === 'chain' && route()[2] === 'peer')
+      (kind === 'chain' && ['peer', 'partial'].includes(filter))
     )
       $('.routes')?.scrollIntoView({ block: 'start' })
   })

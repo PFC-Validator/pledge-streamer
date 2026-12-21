@@ -473,15 +473,31 @@ footer {
 .orbit a:hover .chainname {
   fill: var(--mint);
 }
-.orbit .amount {
-  font:
-    600 28px -apple-system,
-    BlinkMacSystemFont,
-    'Segoe UI',
-    Arial,
-    sans-serif;
-  fill: var(--white);
-  letter-spacing: -1px;
+.idle-key {
+  display: none;
+}
+.overview-map:has(.connection.idle) + .map-key .idle-key {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  color: #afc0ce;
+  margin-left: 6px;
+}
+.idle-key::before {
+  content: "";
+  width: 16px;
+  border-top: 2px dashed;
+}
+.overview-map .connection circle {
+  pointer-events: none;
+}
+.overview-map .connection:is(:hover, :focus-visible) .wire {
+  stroke: var(--white);
+  stroke-opacity: 1;
+  stroke-width: 3;
+}
+.overview-map:has(.connection:is(:hover, :focus-visible)) .connection:not(:hover, :focus-visible) {
+  opacity: 0.28;
 }
 .orbit a:hover .ring,
 .orbit a:focus .ring {

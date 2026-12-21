@@ -1,6 +1,6 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { channelRows, readReport, reportURL, chainReport, chainLinks } from './web/chain-report.js'
+import { flowURL, channelRows, readReport, reportURL, chainReport, chainLinks } from './web/chain-report.js'
 
 const path = {
   source: 'a',
@@ -251,4 +251,12 @@ test('preview shows all local signing peers, combining parallel channels only on
   assert.equal(preview.match(/class="pulse"/g).length, 1)
   assert.match(preview, /5 signing peers/)
   assert.equal(html.match(/class="channel-report-row is-relay"/g).length, 6)
+})
+
+test('flow links use the destination reader slug and keep remote peers on the dashboard', () => {
+  const f = { chain: 'xion-mainnet-1', slug: 'verona' }
+  assert.equal(flowURL(f, f.chain, '24h'), '/chains/verona')
+  assert.equal(flowURL(f, f.chain, '6h', 'partial'), '/chains/verona?window=6h#chain/xion-mainnet-1/partial')
+  assert.equal(flowURL(f, f.chain, '1h', 'peer', 'a/b'), '/chains/verona?window=1h#chain/xion-mainnet-1/peer/a%2Fb')
+  assert.equal(flowURL(null, 'remote-1', '24h'), '/#chain/remote-1')
 })
