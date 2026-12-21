@@ -102,10 +102,31 @@ func (b Bundle) Validate() (*View, error) {
 	if p.Repaired > 0 {
 		v.Gaps = append(v.Gaps, fmt.Sprintf("%d repaired pool days", p.Repaired))
 	}
+	// The daily price series can close one UTC day before the holder
+	// capture. Accept this only when both other documents can be tied
+	// to that same publication. Never impute rewards across dates.
+	captureDay := p.AsOf
 	if len(b.Current) > 0 {
 		var c current
-		if json.Unmarshal(b.Current, &c) != nil || c.SchemaVersion != 1 || c.CapturedAt.UTC().Format(time.DateOnly) != p.AsOf || len(c.Pools) == 0 || len(c.Pools) != c.Counts.Pools || c.Accounts == nil {
+		if json.Unmarshal(b.Current, &c) != nil || c.SchemaVersion != 1 || len(c.Pools) == 0 || len(c.Pools) != c.Counts.Pools || c.Accounts == nil {
 			return nil, invalid
+		}
+		captureDay = c.CapturedAt.UTC().Format(time.DateOnly)
+		if captureDay != p.AsOf {
+			var link struct {
+				Holders struct {
+					ReadAt time.Time `json:"read_at"`
+				}
+			}
+			if len(b.Earning) == 0 || json.Unmarshal(b.ThenNow, &link) != nil ||
+				!link.Holders.ReadAt.Equal(c.CapturedAt) ||
+				c.CapturedAt.UTC().AddDate(0, 0, -1).Format(time.DateOnly) != p.AsOf ||
+				p.BuiltAt.Before(c.CapturedAt) || p.BuiltAt.After(time.Now().Add(5*time.Minute)) ||
+				p.BuiltAt.UTC().Format(time.DateOnly) != captureDay {
+				return nil, invalid
+			}
+			v.Gaps = append(v.Gaps, fmt.Sprintf("price series through %s, holdings and earnings dated %s, cross-day estimates unavailable", p.AsOf, captureDay))
+			weekly = nil
 		}
 		if c.Counts.Failed > 0 || c.Counts.Limited {
 			v.Gaps = append(v.Gaps, fmt.Sprintf("provider requests failed=%d limited=%t", c.Counts.Failed, c.Counts.Limited))
@@ -116,7 +137,9 @@ func (b Bundle) Validate() (*View, error) {
 		}
 		raw := string(b.Current)
 		v.Current = &raw
-		v.Estimates = &estimates
+		if captureDay == p.AsOf {
+			v.Estimates = &estimates
+		}
 	} else {
 		v.Gaps = append(v.Gaps, "current unavailable")
 	}
@@ -128,10 +151,10 @@ func (b Bundle) Validate() (*View, error) {
 			Since         string
 			BuiltAt       time.Time
 		}
-		if json.Unmarshal(b.Earning, &e) != nil || e.SchemaVersion != 1 || e.AsOf != p.AsOf || e.Accounts == nil || e.BuiltAt.IsZero() {
+		if json.Unmarshal(b.Earning, &e) != nil || e.SchemaVersion != 1 || e.AsOf != captureDay || (captureDay != p.AsOf && !e.BuiltAt.Equal(p.BuiltAt)) || e.Accounts == nil || e.BuiltAt.IsZero() {
 			return nil, invalid
 		}
-		if _, err := time.Parse(time.DateOnly, e.Since); err != nil || e.Since > p.AsOf {
+		if _, err := time.Parse(time.DateOnly, e.Since); err != nil || e.Since > e.AsOf {
 			return nil, invalid
 		}
 		raw := string(b.Earning)
