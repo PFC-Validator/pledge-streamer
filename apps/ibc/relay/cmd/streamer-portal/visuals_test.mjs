@@ -1,6 +1,6 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { chainFlow, remoteChains, logo } from './web/visuals.js'
+import { orbit, chainFlow, remoteChains, logo } from './web/visuals.js'
 
 const send = (source, destination, sent, source_channel, destination_channel) => ({
   source,
@@ -101,4 +101,36 @@ test('the outermost lanes still touch the hub with six signing peers and three o
   const origins = [...html.matchAll(/M67 ([\d.]+) C162/g)]
   assert.ok(origins.length >= 9)
   for (const [, y] of origins) assert.ok(Math.abs(Number(y) - mid) < 33)
+})
+
+test('overview connects idle signing pairs once without faking observed traffic or masking routes', () => {
+  const ids = ['hub', 'secret', 'xion-mainnet-1']
+  const channels = [
+    { a: {chain: 'hub'}, b: {chain: 'secret'} },
+    { a: {chain: 'secret'}, b: {chain: 'hub'} },
+    { a: {chain: 'hub'}, b: {chain: 'xion-mainnet-1'}, relay_on: 'xion-mainnet-1' },
+  ]
+  const paths = [send('hub', 'secret', 3, 1, 2), send('secret', 'hub', 1, 2, 1)]
+  const html = orbit(ids.map(chain => ({ chain })), paths, 2, String,
+    p => '#path/' + p.source_channel, true, (id, filter, peer) =>
+      ['/chains', id === 'xion-mainnet-1' ? 'verona' : id, filter, peer].filter(Boolean).join('/'), channels)
+  assert.match(html, /href="\/chains\/verona"/)
+  assert.match(html, /href="\/chains\/verona\/signing\/hub"/)
+  assert.equal(html.match(/class="connection idle"/g).length, 1)
+  assert.equal(html.match(/<animateMotion/g).length, 2)
+  assert.match(html, /href="#path\/1"/)
+  assert.match(html, /href="#path\/2"/)
+  assert.match(html, /aria-label="2 packet routes/)
+  assert.doesNotMatch(html, /NaN|undefined/)
+  const idle = orbit(ids.map(chain => ({ chain })), [], 0, String, () => '#bad', true, undefined, channels)
+  assert.equal(idle.match(/class="connection idle"/g).length, 2)
+  assert.doesNotMatch(idle, /animateMotion|#bad/)
+})
+
+test('multiple directional routes use the right reader and peer while the single reverse keeps its channel', () => {
+  const paths = [send('a', 'b', 5, 1, 2), send('b', 'a', 1, 2, 1), send('a', 'b', 3, 3, 4)]
+  const html = orbit([{chain: 'a'}, {chain: 'b'}], paths, 3, String, p => '#path/' + p.source_channel)
+  assert.match(html, /href="#chain\/a\/peer\/b" aria-label="a → b · 8 packets/)
+  assert.match(html, /href="#path\/2"/)
+  assert.doesNotMatch(html, /#path\/[13]/)
 })

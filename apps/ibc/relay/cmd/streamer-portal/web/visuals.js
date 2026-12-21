@@ -227,145 +227,79 @@ export function plot(host, series, key, hidden, period) {
     }
   }
 }
-export function orbit(chains, paths, total, name, href, animate = true) {
-  const ids = chains.slice(0, 8).map((c) => c.chain),
-    n = ids.length
-  let s =
-    '<svg class="orbit" viewBox="0 0 380 284" role="group" aria-label="Packet routes by volume"><g transform="translate(190,143)">'
-  const pos = (i) => {
-    const a = (2 * Math.PI * i) / n - Math.PI / 2
-    return [Math.cos(a) * 127, Math.sin(a) * 101]
-  }
-  const coords = ids.map((_, i) => pos(i))
-  for (const r of [66, 88, 109, 134])
-    s +=
-      '<ellipse rx="' +
-      r * 1.17 +
-      '" ry="' +
-      r * 0.89 +
-      '" stroke="#34516a" stroke-opacity=".48" fill="none" stroke-dasharray="' +
-      (r === 109 ? '0' : '2 6') +
-      '"/>'
-  const volume = (p) => p.packet_count ?? p.sent
-  const pairs = new Map()
-  const outer = new Map()
+const chainHash = (id, filter, peer) =>
+  '#chain/' + [id, filter, peer].filter(Boolean).map(encodeURIComponent).join('/')
+
+export function orbit(chains, paths, total, name, href, animate = true, chainURL = chainHash, signing = []) {
+  const ids = chains.map((c) => c.chain)
+  const coords = new Map(ids.map((id, i) => {
+    const angle = (2 * Math.PI * i) / ids.length - Math.PI / 2
+    return [id, [Math.round(Math.cos(angle) * 146), Math.round(Math.sin(angle) * 111)]]
+  }))
+  const directions = new Map(), partial = new Map(), connected = new Set()
+  const pairKey = (a, b) => JSON.stringify([a, b].sort())
   for (const p of paths) {
     if (p.coverage === 'partial') {
-      for (const id of p.observed_on) outer.set(id, (outer.get(id) || 0) + 1)
+      for (const id of p.observed_on) partial.set(id, (partial.get(id) || 0) + 1)
       continue
     }
+    if (!coords.has(p.source) || !coords.has(p.destination)) continue
     const key = JSON.stringify([p.source, p.destination])
-    if (!pairs.has(key)) pairs.set(key, { ...p, packet_count: volume(p) })
-    else {
-      const group = pairs.get(key)
-      group.packet_count += volume(p)
-      group.multiple = true
-    }
+    if (!directions.has(key)) directions.set(key, { route: p, packets: 0, count: 0 })
+    const group = directions.get(key)
+    group.count++
+    group.packets += p.packet_count ?? p.sent ?? 0
+    connected.add(pairKey(p.source, p.destination))
   }
-  const max = Math.max(...Array.from(pairs.values(), volume), 1)
-  for (const p of pairs.values()) {
-    let i = ids.indexOf(p.source),
-      j = ids.indexOf(p.destination)
-    if (i < 0 || j < 0 || p.coverage === 'partial') continue
-    const a = coords[i],
-      b = coords[j],
-      dx = b[0] - a[0],
-      dy = b[1] - a[1],
-      k = a[0] * b[1] - a[1] * b[0] > 0 ? 0.24 : 0.4
-    const d =
-      'M' +
-      a.join(' ') +
-      'Q' +
-      [(a[0] + b[0]) * 0.52 - dy * k, (a[1] + b[1]) * 0.52 + dx * k].join(' ') +
-      ' ' +
-      b.join(' ')
-    const color = tint(p.source),
-      intensity = volume(p) / max
-    s +=
-      '<a href="' +
-      (p.multiple
-        ? '#chain/' + encodeURIComponent(p.source) + '/peer/' + encodeURIComponent(p.destination)
-        : href(p)) +
-      '" aria-label="' +
-      name(p.source) +
-      ' to ' +
-      name(p.destination) +
-      ', ' +
-      volume(p) +
-      ' packets, full coverage"><title>' +
-      name(p.source) +
-      ' → ' +
-      name(p.destination) +
-      ' · ' +
-      volume(p) +
-      ' packets · Full</title><path d="' +
-      d +
-      '" fill="none" stroke="' +
-      color +
-      '" stroke-opacity="' +
-      (volume(p) ? 0.45 + intensity * 0.45 : 0.15) +
-      '" stroke-width="' +
-      (1 + 3 * intensity) +
-      '"/><path d="' +
-      d +
-      '" fill="none" stroke="transparent" stroke-width="11"/>'
-    if (volume(p) && animate)
-      s +=
-        '<circle r="2.6" fill="' +
-        color +
-        '"><animateMotion dur="' +
-        (5 - intensity * 2.4) +
-        's" begin="-' +
-        (i + 0.7 * j) +
-        's" repeatCount="indefinite" path="' +
-        d +
-        '"/></circle>'
-    s += '</a>'
+  const peak = Math.max(1, ...Array.from(directions.values(), (g) => g.packets))
+  // A reversed chord bends to the other side. Keep paths inside the ring,
+  // with the controls at the ends drawn above all of the hit targets.
+  function edge(from, to, url, packets, idle = false) {
+    const [x, y] = coords.get(from), [u, v] = coords.get(to)
+    const k = idle ? 0 : 14 / Math.max(1, Math.hypot(u - x, v - y))
+    const d = `M${x} ${y} Q${(x + u) / 2 - (v - y) * k} ${(y + v) / 2 + (u - x) * k} ${u} ${v}`
+    const color = idle ? '#9aabba' : tint(from), strength = packets / peak
+    const label = idle
+      ? `${name(from)} ↔ ${name(to)} · Signing channels · No observed route`
+      : `${name(from)} → ${name(to)} · ${fmt(packets)} packets · Full`
+    return `<a class="connection${idle ? ' idle' : ''}" href="${url}" aria-label="${label}"><title>${label}</title>
+      <path d="${d}" fill="none" stroke="transparent" stroke-width="11"/>
+      <path class="wire" d="${d}" fill="none" stroke="${color}" stroke-opacity="${packets ? 0.46 + strength * 0.44 : 0.52}" stroke-width="${1.3 + 2.3 * strength}"${idle ? ' stroke-dasharray="3 4"' : ''}/>
+      ${packets && animate ? `<circle r="2.7" fill="${color}"><animateMotion dur="${5 - strength * 2.4}s" begin="-${ids.indexOf(from) + 0.7 * ids.indexOf(to)}s" repeatCount="indefinite" path="${d}"/></circle>` : ''}
+      </a>`
   }
-  s +=
-    '<circle r="57" fill="#101a27" stroke="#35485e"/><text class="amount" y="3" text-anchor="middle">' +
-    fmt(total) +
-    '</text><text y="22" text-anchor="middle">Routes</text>'
-  ids.forEach((id, i) => {
-    const [x, y] = coords[i],
-      c = tint(id),
-      rise = y < -45 ? -29 : 36
-    const extra = outer.get(id)
-    if (extra) {
-      // A single indexed fan-out per reader keeps heavily connected hubs legible.
-      const a = (2 * Math.PI * (i + 0.5)) / n - Math.PI / 2
-      const dx = Math.round(158 * Math.cos(a)),
-        dy = Math.round(110 * Math.sin(a))
-      const title = name(id) + ' · ' + fmt(extra) + ' partial routes'
-      s += `<path d="M${x} ${y} Q${x + dx * 0.58} ${y + dy * 0.58} ${dx} ${dy}" fill="none" stroke="#ffbc76" stroke-width="1.8" stroke-dasharray="4 5"/>
-        <a href="#chain/${encodeURIComponent(id)}/partial" class="fan" aria-label="${title}"><title>${title}</title>
-        <g transform="translate(${dx} ${dy})"><circle r="19" stroke="#ffbc76" stroke-dasharray="4 3" fill="#30261f"/>
-        <text text-anchor="middle" y="4">${fmt(extra)}</text></g></a>`
-    }
-    s +=
-      '<a href="#chain/' +
-      esc(id) +
-      '" transform="translate(' +
-      x +
-      ',' +
-      y +
-      ')" aria-label="' +
-      name(id) +
-      '"><circle class="ring" r="23" fill="#111e30" stroke="' +
-      c +
-      '" stroke-opacity=".7"/>' +
-      mark(id) +
-      '<text class="chainname" text-anchor="middle" y="' +
-      rise +
-      '">' +
-      name(id) +
-      '</text></a>'
-  })
-  return s + '</g></svg>'
+  let wires = ''
+  for (const {a, b, relay_on} of signing) {
+    const key = pairKey(a.chain, b.chain)
+    if (connected.has(key) || !coords.has(a.chain) || !coords.has(b.chain)) continue
+    connected.add(key)
+    const [from, to] = relay_on === b.chain ? [b.chain, a.chain] : [a.chain, b.chain]
+    wires += edge(from, to, chainURL(from, 'signing', to), 0, true)
+  }
+  for (const {route, packets, count} of directions.values()) {
+    const { source, destination } = route
+    const url = count > 1 ? chainURL(source, 'peer', destination) : href(route)
+    wires += edge(source, destination, url, packets)
+  }
+  const nodes = ids.map((id) => {
+    const [x, y] = coords.get(id)
+    const extra = partial.get(id)
+    const title = name(id) + ' · ' + fmt(extra) + ' partial routes'
+    return `<g transform="translate(${x} ${y})">
+      <a class="reader" href="${chainURL(id)}" aria-label="${name(id)}"><circle class="ring" r="23" fill="#111e30" stroke="${tint(id)}"/>
+        ${mark(id)}<text class="chainname" text-anchor="middle" y="${y < -45 ? -31 : 40}">${name(id)}</text></a>
+      ${extra ? `<a href="${chainURL(id, 'partial')}" class="fan" transform="translate(${x < 0 ? -38 : 38} ${y < -45 ? -9 : y > 60 ? 9 : -10})" aria-label="${title}"><title>${title}</title>
+        <circle r="15" stroke="#ffbc76" stroke-dasharray="4 3" fill="#30261f"/>
+        <text text-anchor="middle" y="4">${fmt(extra)}</text></a>` : ''}
+      </g>`
+  }).join('')
+  return `<svg class="orbit overview-map" viewBox="0 0 400 326" role="group" aria-label="${fmt(total)} packet routes by volume"><g transform="translate(200 163)">
+    <ellipse rx="146" ry="111" stroke="#34516a" stroke-opacity=".54" stroke-dasharray="2 6" fill="none"/>
+    ${wires}${nodes}</g></svg>`
 }
 
 // Each lane follows the original send, including when both directions share a channel pair.
-export function chainFlow(id, paths, name, href, animate, page = 0, signing = new Map()) {
+export function chainFlow(id, paths, name, href, animate, page = 0, signing = new Map(), chainURL = chainHash) {
   const links = new Map()
   let incoming = 0,
     outgoing = 0
@@ -429,7 +363,7 @@ export function chainFlow(id, paths, name, href, animate, page = 0, signing = ne
     const one = p.coverage === 'partial'
     const multiple = p.routes.length > 1
     const peer = inbound ? p.source : p.destination
-    const url = multiple ? '#chain/' + encodeURIComponent(id) + '/peer/' + encodeURIComponent(peer) : href(p)
+    const url = multiple ? chainURL(id, 'peer', peer) : href(p)
     const label = `${name(p.source)} → ${name(p.destination)} · ${fmt(count)} packets · ${multiple ? fmt(p.routes.length) + ' routes' : esc(p.source_channel)} · ${one ? 'Partial' : 'Full'}`
     const strength = count / peak
     return `<a href="${url}" aria-label="${label}" class="lane"><title>${label}</title>
@@ -443,7 +377,7 @@ export function chainFlow(id, paths, name, href, animate, page = 0, signing = ne
     .map(({ peer, in: inc, out }, i) => {
       const y = ((i + 0.5) * height) / rows.length - 8
       const one = [inc, out].some((p) => p?.coverage === 'partial')
-      const url = peer === 'unknown' ? href(inc || out) : '#chain/' + encodeURIComponent(peer)
+      const url = peer === 'unknown' ? href(inc || out) : chainURL(peer)
       const title = name(peer)
       const relay = signing.has(peer)
       const idle = !inc && !out

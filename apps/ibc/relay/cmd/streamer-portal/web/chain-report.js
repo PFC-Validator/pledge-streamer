@@ -11,6 +11,15 @@ export function reportURL(slug, state = {}, period = '24h') {
   return '/chains/' + encodeURIComponent(slug) + (q.size ? '?' + q.toString() : '')
 }
 
+// Only reader slugs have server-rendered pages. A remote chain stays on the
+// dashboard, and the filter fragment always belongs to the selected chain.
+export function flowURL(reader, id, period, filter, peer) {
+  const query = period === '24h' ? '' : '?window=' + encodeURIComponent(period)
+  const base = reader?.slug ? reportURL(reader.slug, {}, period) : '/' + query
+  if (reader?.slug && !filter) return base
+  return base + '#chain/' + [id, filter, peer].filter(Boolean).map(encodeURIComponent).join('/')
+}
+
 export function readReport(search) {
   const q = new URLSearchParams(search)
   const field = (k, choices, fallback) => (choices.includes(q.get(k)) ? q.get(k) : fallback)
@@ -128,7 +137,8 @@ function gauge(id, scope, leg, n) {
 
 function channelTag(r, className, href) {
   const classes = className + (r.relay ? ' is-relay' : '')
-  return r.p ? `<a class="${classes}" href="${href(r.p)}">` : `<div class="${classes}">`
+  const attrs = `class="${classes}" data-peer="${esc(r.peer)}"`
+  return r.p ? `<a ${attrs} href="${href(r.p)}">` : `<div ${attrs}>`
 }
 
 function channelScore(r, leg) {
