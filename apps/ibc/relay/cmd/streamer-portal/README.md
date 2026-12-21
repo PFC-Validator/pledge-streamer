@@ -12,6 +12,10 @@ Open [the portal](http://127.0.0.1:8908). The demo is synthetic and has signing 
 
 Open **Dashboard** and choose **Chains** or **Routes**. Select a column to sort the observations. Open a chain to see its incoming and outgoing traffic. The arrows and counts show sends in the selected window. Animated dots indicate direction. Select a lane to inspect that route and channel, or a peer to open its dashboard. Use **Pause animation** for a static view. The diagram also follows the system preference for reduced motion.
 
+Share a reader’s report at `/chains/<reader-slug>`. **Copy link** includes the window, scope, leg and sort order, for example `?window=6h&scope=contracts&leg=ack&sort=p50_ms`. Links show a rolling window. Receives count on the destination and ACKs on the source. Each software share includes unknown legs in its denominator. Timings compare observed packets and can reflect different traffic mixes.
+
+**Relay channels** covers measured Streamer endpoints on this chain. **Transfer ports** covers observed paths with two transfer ports, including transfers that invoke contracts through memos. **Contract ports** covers a `wasm.` port at either end, including mixed transfer and contract channels. Observing a channel does not enable signing. Discovery gaps limit these broader counts.
+
 Open **Leaderboard** to rank relayers by volume or latency. Each chain and route also has its own relayer leaderboard. Click a sequence number on a route to inspect receipt and acknowledgement independently.
 
 | Measurement | Start | End | Chain credited |

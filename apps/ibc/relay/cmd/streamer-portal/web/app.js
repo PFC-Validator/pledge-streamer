@@ -1,5 +1,8 @@
 import { relayBoard, pathBoard, compareLink } from './comparison.js'
-const compare = { pair: 'all', direction: 'both', leg: 'receive', sort: 'count' }
+import { chainReport, chainLinks, readReport, reportURL } from './chain-report.js'
+const sharedChain = document.body.dataset.report
+const shared = readReport(sharedChain ? location.search : '')
+const compare = {pair:'all',direction:'both',leg:shared.leg,sort:shared.sort,scope:shared.scope}
 import { registryEntry } from './registry.js'
 import { routeID, badge, channels, routeTotals, matches, observedPanel, routeList } from './coverage.js'
 let expandedPeers = false,
@@ -36,7 +39,7 @@ const metrics = { p50_ms: 'P50', p95_ms: 'P95', mean_ms: 'Avg' },
   tabs = { chains: 'Chains', paths: 'Routes' }
 let cfg,
   d,
-  period = '24h',
+  period = shared.period,
   metric = 'p50_ms',
   tab = 'chains',
   paused = false,
@@ -52,6 +55,7 @@ let cfg,
   selected,
   timer
 function route() {
+  if (sharedChain && !location.hash) return ['chain',sharedChain]
   try {
     return (location.hash.slice(1) || 'overview').split('/').map(decodeURIComponent)
   } catch {
@@ -167,7 +171,7 @@ function board(kind, rows, title, toggle = false) {
    .join('')}
  ${signer ? '' : '<th>Trend · ' + period + '</th><th></th>'}</tr></thead><tbody>${sorted
    .map((r, i) => {
-     const url = '#chain/' + encodeURIComponent(r.chain)
+     const url = signer ? '' : reportURL(feed(r.chain).slug, {}, period)
      const status = feed(r.chain)?.status
      return `<tr>${signer ? `<td class="rank">${String(i + 1).padStart(2, '0')}</td>` : ''}<td class="left">${signer ? rankLabel(r, i, name) : `<a href="${url}">${coin(r.chain)}</a>${coverageForChain(r.chain) + (status !== 'fresh' ? '<small class="gold">' + esc(status) + '</small>' : '')}`}</td>
  ${count(r, 'receive', 0)}${ms(r, 'receive')}${count(r, 'ack', 1)}${ms(r, 'ack')}
@@ -278,7 +282,10 @@ function method() {
  <p>Route arrows follow the send. The chain diagram counts distinct packets observed in each direction. Dots show direction. Dashed circles on the overview count partial routes per reader. Full coverage means both ends have readers. Reader status shows current freshness. Discovery adds observed routes to maps and route tables. Chain charts include discovered routes. The software comparison uses the listed Streamer relay channels. Network-wide rankings include all observed routes. Successful IBC messages identify wallets by packet coordinates and message index, even on partial routes. Software remains unknown without memo evidence. Overview latency and the packet explorer cover configured routes. Open a chain or route for timed sample counts. Signers appear only when Streamer can attribute a leg.</p></div>`,
   )
 }
-function status() {
+function discoveryGaps() {
+  return d.discovery_truncated || d.feeds.some((f) => f.discovery_gaps || f.discovery_rejected)
+}
+function status(report) {
   const stale = d.feeds.filter((f) => f.status !== 'fresh'),
     issues = []
   if (offline)
@@ -289,7 +296,7 @@ function status() {
     )
   if (d.truncated || d.feeds.some((f) => f.gaps || f.rejected))
     issues.push('History has gaps or excluded observations.')
-  if (d.discovery_truncated || d.feeds.some((f) => f.discovery_gaps || f.discovery_rejected))
+  if (!report && discoveryGaps())
     issues.push('Route discovery has gaps.')
   const missing = d.feeds.filter(
     (f) => f.discovery_status && !['fresh', 'empty'].includes(f.discovery_status),
@@ -372,8 +379,14 @@ function render(quiet = false) {
   document
     .querySelectorAll('nav a')
     .forEach((el) => el.classList.toggle('current', el.hash === '#' + (detail ? 'overview' : kind)))
+  const report = kind === 'chain' && r && feed(a)
+  const copy = report ? '<button class="report-copy" data-action="copy-report">Copy link</button>' : ''
+  document.title = report ? feed(a).name + ' IBC performance · Streamer' : 'ibc.pfc.zone · Streamer IBC'
   $('#top').innerHTML =
-    `<div class="headline"><div>${detail ? `<a class="crumb" href="#overview/${kind === 'chain' ? 'chains' : 'paths'}">← ${kind === 'chain' ? 'Chain' : 'Route'} dashboard</a>` : ''}<h1>${title}</h1>${status()}</div><div class="tools">${form ? '' : buttons({ '1h': '1h', '6h': '6h', '24h': '24h', '7d': '7d' }, period, 'window')}<button class="square" data-action="refresh" aria-label="Refresh">${icon('refresh')}</button></div></div>`
+    `<div class="headline"><div>${detail ? `<a class="crumb" href="#overview/${kind === 'chain' ? 'chains' : 'paths'}">← ${kind === 'chain' ? 'Chain' : 'Route'} dashboard</a>` : ''}<h1>${report?title+' IBC performance':title}</h1>${status(report)}${report?'<small class="report-id">'+esc(a)+'</small>':''}</div><div class="tools">${copy}${form ? '' : buttons({ '1h': '1h', '6h': '6h', '24h': '24h', '7d': '7d' }, period, 'window')}<button class="square" data-action="refresh" aria-label="Refresh">${icon('refresh')}</button></div></div>`
+  if (report && sharedChain && !location.hash) {
+    history.replaceState(null,'',reportURL(report.slug,compare,period))
+  }
   if (quiet && form) {
     wallet.refreshEligibility()
     return
@@ -407,6 +420,11 @@ function render(quiet = false) {
         p.destination_port === r.source_port,
     )
     html =
+      (report
+        ? chainReport(d, r, compare, name, href, fresh, paused || motion.matches) +
+          '<h2 class="report-activity">Network activity · all observed IBC</h2>' +
+          (discoveryGaps() ? '<p class="report-gap">Route discovery has gaps. Some channels or packets may be missing.</p>' : '')
+        : '') +
       (kind !== 'chain'
         ? `<div class="group channel">${badge(r)} ${channels(r)} ${rev ? `<a class="link" href="${href(rev)}">${icon('reverse')} Reverse route</a>` : ''}</div>`
         : '') +
@@ -424,6 +442,7 @@ function render(quiet = false) {
   } else if (kind === 'packets') html = packets()
   else if (kind === 'leaderboard')
     html =
+      chainLinks(d.feeds, name) +
       relayBoard(d, compare, name, fresh) +
       `<div class="heading all-routes"><h2>All observed routes</h2>${buttons(metrics, metric, 'metric')}</div>` +
       softwarePanel(d, name) +
@@ -441,7 +460,9 @@ function render(quiet = false) {
         true,
       )
   hideSource()
+  const expanded = quiet && $('#more-channels')?.open
   $('#view').innerHTML = html
+  if (expanded && $('#more-channels')) $('#more-channels').open = true
   if (form) wallet.bind(kind)
   draw()
   if (focus?.action)
@@ -509,6 +530,15 @@ document.addEventListener('click', (e) => {
       period = val
       page = 0
       return update()
+    case 'copy-report': {
+      const url = new URL(reportURL(feed(route()[1]).slug,compare,period),location.origin).href
+      navigator.clipboard?.writeText(url).then(()=>toast('Report link copied')).catch(()=>open('Share report','<p class="detail">'+esc(url)+'</p>'))
+      if (!navigator.clipboard) open('Share report','<p class="detail">'+esc(url)+'</p>')
+      return
+    }
+    case 'report-scope':
+      compare.scope=val
+      break
     case 'compare-leg':
       compare.leg = val
       break
@@ -635,6 +665,13 @@ function navigate() {
   dialog.close()
   if (location.hash === '#main') return $('#main').focus()
   const [kind, a] = route()
+  if (kind==='chain') {
+    const state=readReport(sharedChain && !location.hash ? location.search : '')
+    compare.scope=state.scope
+    compare.leg=state.leg
+    compare.sort=state.sort
+    if(sharedChain && !location.hash) period=state.period
+  }
   if (kind === 'leaderboard' && Object.hasOwn(tabs, a)) history.replaceState(null, '', '#overview/' + a)
   tab = Object.hasOwn(tabs, a) ? a : 'chains'
   page = 0
@@ -668,6 +705,7 @@ setInterval(() => {
       [
         'tab',
         'metric',
+        'report-scope',
         'compare-pair',
         'compare-sort',
         'compare-leg',

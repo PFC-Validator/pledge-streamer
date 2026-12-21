@@ -35,6 +35,12 @@ func (s softwareTotals) add(name string, ack bool, value *int64) {
 	s[name].add(ack, value)
 }
 
+func (s softwareTotals) finish() {
+	for _, r := range s {
+		r.finish()
+	}
+}
+
 type channelComparison struct {
 	relayChannel
 	Measured bool           `json:"measured"`
@@ -44,8 +50,9 @@ type channelComparison struct {
 }
 
 type relayComparison struct {
-	All      softwareTotals       `json:"all"`
-	Channels []*channelComparison `json:"channels"`
+	ByChain  map[string]softwareTotals `json:"by_chain"`
+	All      softwareTotals            `json:"all"`
+	Channels []*channelComparison      `json:"channels"`
 	paths    map[packetPath]comparisonDirection
 }
 
@@ -60,12 +67,17 @@ func (a *Analytics) comparison() *relayComparison {
 	if len(a.relayChannels) == 0 {
 		return nil
 	}
-	b := &relayComparison{All: softwareTotals{}, paths: map[packetPath]comparisonDirection{}}
+	b := &relayComparison{ByChain: map[string]softwareTotals{}, All: softwareTotals{}, paths: map[packetPath]comparisonDirection{}}
 	for _, c := range a.relayChannels {
 		f, r := keyOf(c.A, c.B, "").packetPath, keyOf(c.B, c.A, "").packetPath
 		p := &channelComparison{relayChannel: c, Measured: a.routes[f] && a.routes[r], Both: softwareTotals{}, Forward: softwareTotals{}, Reverse: softwareTotals{}}
 		b.Channels = append(b.Channels, p)
 		if p.Measured {
+			for _, id := range []string{c.A.Chain, c.B.Chain} {
+				if (c.RelayOn == "" || c.RelayOn == id) && b.ByChain[id] == nil {
+					b.ByChain[id] = softwareTotals{}
+				}
+			}
 			b.paths[f] = comparisonDirection{p, p.Forward}
 			b.paths[r] = comparisonDirection{p, p.Reverse}
 		}
@@ -81,6 +93,7 @@ func (b *relayComparison) add(path packetPath, chain, name string, ack bool, val
 	if !ok || (d.channel.RelayOn != "" && d.channel.RelayOn != chain) {
 		return
 	}
+	b.ByChain[chain].add(name, ack, value)
 	b.All.add(name, ack, value)
 	d.channel.Both.add(name, ack, value)
 	d.rows.add(name, ack, value)
@@ -90,14 +103,13 @@ func (b *relayComparison) finish() {
 	if b == nil {
 		return
 	}
-	for _, r := range b.All {
-		r.finish()
+	b.All.finish()
+	for _, scope := range b.ByChain {
+		scope.finish()
 	}
 	for _, c := range b.Channels {
-		for _, s := range []softwareTotals{c.Both, c.Forward, c.Reverse} {
-			for _, r := range s {
-				r.finish()
-			}
-		}
+		c.Both.finish()
+		c.Forward.finish()
+		c.Reverse.finish()
 	}
 }

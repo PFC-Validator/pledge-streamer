@@ -2,12 +2,12 @@ import { esc, fmt, dur, logo, icon } from './visuals.js'
 import { softwareColor } from './software.js'
 
 const empty = { count: 0, samples: 0 }
-const percent = (n, total) =>
+export const percent = (n, total) =>
   total ? (n && n / total < 0.001 ? '&lt;0.1%' : ((100 * n) / total).toFixed(1) + '%') : '—'
 const title = (leg) => (leg === 'receive' ? 'Transfers' : 'ACKs')
-const totals = (scope, leg) => Object.values(scope).reduce((sum, s) => sum + s[leg].count, 0)
+export const totals = (scope, leg) => Object.values(scope).reduce((sum, s) => sum + s[leg].count, 0)
 const pairID = (c) => [c.a.chain, c.a.channel, c.b.chain, c.b.channel].join('/')
-const toggle = (action, selected, values) =>
+export const toggle = (action, selected, values) =>
   '<div class="switch">' +
   Object.entries(values)
     .map(
@@ -28,7 +28,7 @@ export function compareRows(scope, leg, sort) {
   })
 }
 
-function summary(scope, leg, rows) {
+function summary(scope, leg, rows, chain) {
   const n = totals(scope, leg)
   const sw = scope.Streamer?.[leg] || empty
   const rival = rows
@@ -47,13 +47,13 @@ function summary(scope, leg, rows) {
       ? 'Awaiting timed wins for both'
       : `vs ${esc(rival.software)} · ${fmt(rival.samples)} timed`
   return `<div class="compare-stats">
-    <div><span>Streamer share</span><strong class="mint">${percent(sw.count, n)}</strong><small>${fmt(sw.count)} of ${fmt(n)} ${leg === 'ack' ? 'ACKs' : 'transfers'}</small></div>
+    ${chain?`<div><span>Timed samples</span><strong>${fmt(rows.reduce((sum,r)=>sum+r.samples,0))}</strong><small>of ${fmt(n)} observed · all software</small></div>`:`<div><span>Streamer share</span><strong class="mint">${percent(sw.count, n)}</strong><small>${fmt(sw.count)} of ${fmt(n)} ${leg === 'ack' ? 'ACKs' : 'transfers'}</small></div>`}
     <div><span>Streamer median</span><strong>${dur(sw.p50_ms)}</strong><small>${fmt(sw.samples)} timed · P95 ${dur(sw.p95_ms)}</small></div>
     <div><span>Median difference</span><strong>${diff}</strong><small>${detail}</small></div>
   </div>`
 }
 
-function results(scope, leg, sort) {
+export function results(scope, leg, sort, chain) {
   const rows = compareRows(scope, leg, sort)
   const n = totals(scope, leg)
   if (!n)
@@ -62,10 +62,10 @@ function results(scope, leg, sort) {
   const head = (k, label) =>
     `<th scope="col" aria-sort="${sort !== k ? 'none' : k === 'count' ? 'descending' : 'ascending'}"><button data-action="compare-sort" data-val="${k}">${label}${sort === k ? (k === 'count' ? ' ↓' : ' ↑') : ''}</button></th>`
   return (
-    summary(scope, leg, rows) +
+    summary(scope, leg, rows, chain) +
     `<table class="compare-table">
     <caption class="compare-caption">Software by winning transaction memo. Choose a column to rank.</caption>
-    <thead><tr><th scope="col">Software</th>${head('count', title(leg))}<th scope="col">Share</th>${head('p50_ms', 'Median')}${head('p95_ms', 'P95')}<th scope="col">Timed</th></tr></thead>
+    <thead><tr><th scope="col">Software</th>${head('count', chain?.contracts && leg==='receive' ? 'Receives' : title(leg))}<th scope="col">Share</th>${head('p50_ms', 'Median')}${head('p95_ms', 'P95')}<th scope="col">Timed</th></tr></thead>
     <tbody>${rows
       .map((r) => {
         const tone = softwareColor(r)
