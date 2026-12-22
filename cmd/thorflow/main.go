@@ -14,7 +14,7 @@ import (
 	"regexp"
 	"strconv"
 	"strings"
-	"sync/atomic"
+	"sync"
 	"time"
 )
 
@@ -41,6 +41,10 @@ type order struct {
 }
 type snapshot struct {
 	Time           time.Time
+	Ready          time.Time
+	NextStart      *time.Time
+	Trigger        string
+	StagesMS       map[string]int64
 	Network        string
 	HeadHash       string
 	HeadTime       time.Time
@@ -283,12 +287,35 @@ func (t *tracker) recent(s *snapshot) string {
 	}
 	return "live"
 }
-func (t *tracker) sample() snapshot {
+func (t *tracker) sample(previous string, trigger string) snapshot {
 	s := snapshot{Network: "thorchain-1", Time: time.Now().UTC(), Sources: map[string]string{"BTC": "not configured", "ETH": "not configured", "Queue": "unavailable", "Fills": "unavailable"}}
 	s.Sources["THOR"] = t.head(&s)
 	if s.Sources["THOR"] != "live" {
 		return s
 	}
+	if s.HeadHash == previous {
+		return snapshot{}
+	}
+	s.Trigger = trigger
+	s.Time = time.Now().UTC()
+	// Independent reads all use the same verified height. Only the fills
+	// routine owns history, and only the vault scan owns the BTC cache.
+	var wg sync.WaitGroup
+	q, h, pricing := snapshot{Height: s.Height}, snapshot{Height: s.Height}, snapshot{Height: s.Height}
+	var queueState, fillState, poolState string
+	var queueMS, fillsMS, poolsMS, vaultMS int64
+	wg.Go(func() { start := time.Now(); queueState = queue(&q); queueMS = time.Since(start).Milliseconds() })
+	wg.Go(func() { start := time.Now(); fillState = t.recent(&h); fillsMS = time.Since(start).Milliseconds() })
+	if *withPools {
+		wg.Go(func() {
+			start := time.Now()
+			poolState = readPools(&pricing)
+			poolsMS = time.Since(start).Milliseconds()
+		})
+	}
+	startCh := make(chan *time.Time, 1)
+	go func(height int64) { startCh <- nextStart(height) }(s.Height)
+	start := time.Now()
 	if *eth != "" {
 		s.Sources["ETH"] = "vault unavailable"
 	}
@@ -319,29 +346,23 @@ func (t *tracker) sample() snapshot {
 		}
 		candidates = append(candidates, r...)
 	}
-	// Pin the optional public state independently from the order scan.
-	var pricing chan snapshot
+	vaultMS = time.Since(start).Milliseconds()
+	wg.Wait()
+	s.Sources["Queue"], s.Sources["Fills"] = queueState, fillState
 	if *withPools {
-		pricing = make(chan snapshot, 1)
-		go func(height int64) {
-			sample := snapshot{Height: height, Sources: map[string]string{}}
-			sample.Sources["Pools"] = readPools(&sample)
-			pricing <- sample
-		}(s.Height)
+		s.Sources["Pools"] = poolState
+		s.State = pricing.State
 	}
-	s.Sources["Queue"] = queue(&s)
-	s.Sources["Fills"] = t.recent(&s)
+	s.Blocks, s.Covered, s.Orders = h.Blocks, h.Covered, append(q.Orders, h.Orders...)
 	s.BitcoinScanned = t.scanned
+	start = time.Now()
 	t.track(&s, candidates)
-	if pricing != nil {
-		select {
-		case sampled := <-pricing:
-			s.Sources["Pools"] = sampled.Sources["Pools"]
-			s.State = sampled.State
-		case <-time.After(2 * time.Second):
-			s.Sources["Pools"] = "timeout"
-		}
+	s.StagesMS = map[string]int64{"queue": queueMS, "fills": fillsMS, "pools": poolsMS, "vaults": vaultMS, "tracking": time.Since(start).Milliseconds()}
+	select {
+	case s.NextStart = <-startCh:
+	case <-time.After(15 * time.Millisecond):
 	}
+	s.Ready = time.Now().UTC()
 	return s
 }
 func main() {
@@ -349,28 +370,34 @@ func main() {
 	if *lcd == "" || *comet == "" {
 		log.Fatal("both -lcd and -comet required")
 	}
-	var current atomic.Value
+	var current feed
 	go func() {
 		t := tracker{}
-		tick := time.NewTicker(5 * time.Second)
+		wake := make(chan struct{}, 1)
+		go watchHeaders(*comet, wake)
+		tick := time.NewTicker(time.Second)
+		defer tick.Stop()
+		previous, trigger := "", "startup"
 		for {
-			s := t.sample()
-			data, _ := json.Marshal(s)
-			current.Store(data)
-			<-tick.C
+			s := t.sample(previous, trigger)
+			if s.Network != "" {
+				data, _ := json.Marshal(s)
+				current.publish(s.Height, data)
+				previous = ""
+				if s.Sources["THOR"] == "live" && s.Sources["Queue"] == "live" && s.Sources["Fills"] == "live" && (!*withPools || (s.State != nil && s.State.Reference > 0)) {
+					previous = s.HeadHash
+				}
+			}
+			select {
+			case <-wake:
+				trigger = "header"
+			case <-tick.C:
+				trigger = "watchdog"
+			}
 		}
 	}()
 	mux := http.NewServeMux()
-	mux.HandleFunc("GET /flow", func(w http.ResponseWriter, r *http.Request) {
-		data := current.Load()
-		if data == nil {
-			w.WriteHeader(503)
-			return
-		}
-		w.Header().Set("Content-Type", "application/json")
-		w.Header().Set("Cache-Control", "no-store")
-		w.Write(data.([]byte))
-	})
+	mux.Handle("GET /flow", &current)
 	srv := http.Server{Addr: *listen, Handler: mux, ReadHeaderTimeout: 2 * time.Second, WriteTimeout: 5 * time.Second}
 	log.Fatal(srv.ListenAndServe())
 }
