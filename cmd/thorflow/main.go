@@ -19,27 +19,32 @@ import (
 )
 
 var (
-	lcd     = flag.String("lcd", "", "THORNode REST URL")
-	comet   = flag.String("comet", "", "same THORNode Comet URL")
-	eth     = flag.String("eth", "", "Ethereum JSON-RPC URL")
-	btc     = flag.String("btc", "", "Bitcoin JSON-RPC URL")
-	authDir = flag.String("btc-auth-dir", "", "mounted Bitcoin RPC user and password files")
-	auth    = flag.String("btc-auth", "", "file containing Bitcoin RPC user:password")
-	listen  = flag.String("listen", "127.0.0.1:8820", "private listener")
-	client  = http.Client{Timeout: 3 * time.Second, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
-	thorID  = regexp.MustCompile("^(0[xX])?[A-Fa-f0-9]{64}(-[0-9]+)?$|^[1-9A-HJ-NP-Za-km-z]{64,88}$")
-	validID = regexp.MustCompile("^[A-Fa-f0-9]{64}$")
+	withPools = flag.Bool("pools", false, "include pinned pool depths and fee parameters")
+	lcd       = flag.String("lcd", "", "THORNode REST URL")
+	comet     = flag.String("comet", "", "same THORNode Comet URL")
+	eth       = flag.String("eth", "", "Ethereum JSON-RPC URL")
+	btc       = flag.String("btc", "", "Bitcoin JSON-RPC URL")
+	authDir   = flag.String("btc-auth-dir", "", "mounted Bitcoin RPC user and password files")
+	auth      = flag.String("btc-auth", "", "file containing Bitcoin RPC user:password")
+	listen    = flag.String("listen", "127.0.0.1:8820", "private listener")
+	client    = http.Client{Timeout: 3 * time.Second, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
+	thorID    = regexp.MustCompile("^(0[xX])?[A-Fa-f0-9]{64}(-[0-9]+)?$|^[1-9A-HJ-NP-Za-km-z]{64,88}$")
+	validID   = regexp.MustCompile("^[A-Fa-f0-9]{64}$")
 )
 
 type order struct {
 	ID, Chain, Input, Target, Amount, Stage string
 	Height                                  int64
+	Interval                                int `json:",omitempty"`
 	Slice, Quantity                         int
 	Seen                                    time.Time `json:",omitzero"`
 }
 type snapshot struct {
 	Time           time.Time
 	Network        string
+	HeadHash       string
+	HeadTime       time.Time
+	State          *state `json:",omitempty"`
 	Height         int64
 	Sources        map[string]string
 	Chains         []string
@@ -131,6 +136,7 @@ func (t *tracker) head(s *snapshot) string {
 		Result struct {
 			Node struct{ Network string } `json:"node_info"`
 			Sync struct {
+				Hash     string    `json:"latest_block_hash"`
 				Height   string    `json:"latest_block_height"`
 				Time     time.Time `json:"latest_block_time"`
 				Catching bool      `json:"catching_up"`
@@ -167,6 +173,10 @@ func (t *tracker) head(s *snapshot) string {
 		}
 		t.anchored = true
 	}
+	s.HeadTime, s.HeadHash = sync.Time, sync.Hash
+	if !validID.MatchString(s.HeadHash) {
+		return "invalid hash"
+	}
 	s.Height, _ = strconv.ParseInt(sync.Height, 10, 64)
 	if s.Height < 29066003 {
 		return "invalid height"
@@ -182,6 +192,7 @@ func queue(s *snapshot) string {
 		Target   string `json:"target_asset"`
 		Kind     string `json:"swap_type"`
 		Quantity int    `json:"stream_quantity"`
+		Interval int    `json:"stream_interval"`
 	}
 	if readAt(*lcd+"/thorchain/queue/swap", nil, &rows, s.Height) != nil {
 		return "unavailable"
@@ -197,7 +208,7 @@ func queue(s *snapshot) string {
 			stage = "Limit"
 		}
 		c := r.Tx.Coins[0]
-		s.Orders = append(s.Orders, order{ID: r.Tx.ID, Chain: r.Tx.Chain, Input: c.Asset, Amount: units(c.Amount, 8), Target: r.Target, Quantity: r.Quantity, Stage: stage})
+		s.Orders = append(s.Orders, order{ID: r.Tx.ID, Chain: r.Tx.Chain, Input: c.Asset, Amount: units(c.Amount, 8), Target: r.Target, Quantity: r.Quantity, Interval: r.Interval, Stage: stage})
 	}
 	return state
 }
@@ -308,10 +319,29 @@ func (t *tracker) sample() snapshot {
 		}
 		candidates = append(candidates, r...)
 	}
+	// Pin the optional public state independently from the order scan.
+	var pricing chan snapshot
+	if *withPools {
+		pricing = make(chan snapshot, 1)
+		go func(height int64) {
+			sample := snapshot{Height: height, Sources: map[string]string{}}
+			sample.Sources["Pools"] = readPools(&sample)
+			pricing <- sample
+		}(s.Height)
+	}
 	s.Sources["Queue"] = queue(&s)
 	s.Sources["Fills"] = t.recent(&s)
 	s.BitcoinScanned = t.scanned
 	t.track(&s, candidates)
+	if pricing != nil {
+		select {
+		case sampled := <-pricing:
+			s.Sources["Pools"] = sampled.Sources["Pools"]
+			s.State = sampled.State
+		case <-time.After(2 * time.Second):
+			s.Sources["Pools"] = "timeout"
+		}
+	}
 	return s
 }
 func main() {

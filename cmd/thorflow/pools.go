@@ -1,0 +1,57 @@
+package main
+
+import "fmt"
+
+// These are observations, not prices or trading instructions. Each REST
+// response must attest the Comet height, including the optional quote probe.
+type pool struct {
+	Asset      string `json:"asset"`
+	Status     string `json:"status"`
+	AssetDepth uint64 `json:"balance_asset,string"`
+	RuneDepth  uint64 `json:"balance_rune,string"`
+	Decimals   int    `json:"decimals"`
+	Halted     bool   `json:"trading_halted"`
+}
+
+type state struct {
+	Pools                            []pool
+	FeeRune                          uint64
+	TradeFloor, StableFloor, L1Floor int64
+	DynamicL1                        bool
+	Reference                        uint64
+}
+
+func readPools(s *snapshot) string {
+	var p state
+	var mimir map[string]int64
+	var network struct {
+		Fee uint64 `json:"native_tx_fee_rune,string"`
+	}
+	get := func(path string, dst any) bool { return readAt(*lcd+"/thorchain/"+path, nil, dst, s.Height) == nil }
+	if !get("mimir", &mimir) || !get("network", &network) || !get("pools", &p.Pools) || len(p.Pools) == 0 || network.Fee == 0 {
+		return "unavailable"
+	}
+	active := func(key string) bool { return mimir[key] > 0 && mimir[key] <= s.Height }
+	if active("HALTTRADING") || active("HALTTHORCHAIN") || mimir["TRADEACCOUNTSENABLED"] != 1 {
+		return "halted"
+	}
+	for _, k := range []string{"TRADEACCOUNTSSLIPMINBPS", "STABLESLIPMINBPS", "L1SLIPMINBPS"} {
+		if b, ok := mimir[k]; !ok || b < 0 || b >= 10000 {
+			return "unknown fees"
+		}
+	}
+	p.TradeFloor = mimir["TRADEACCOUNTSSLIPMINBPS"]
+	p.StableFloor = mimir["STABLESLIPMINBPS"]
+	p.L1Floor = mimir["L1SLIPMINBPS"]
+	p.FeeRune = network.Fee
+	p.DynamicL1 = mimir["L1DYNAMICFEEENABLED"] > 0
+	var probe struct {
+		Output uint64 `json:"expected_amount_out,string"`
+	}
+	// A non-funded address, as in the THOR trade quote regression fixtures.
+	if get(fmt.Sprintf("quote/swap?from_asset=BTC~BTC&to_asset=LTC~LTC&amount=%d&streaming_quantity=1&destination=thor1qqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqq4yeyjz", 100000), &probe) {
+		p.Reference = probe.Output
+	}
+	s.State = &p
+	return "live"
+}
