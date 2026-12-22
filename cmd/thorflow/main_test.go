@@ -67,7 +67,12 @@ func TestBitcoinAndLifecycle(t *testing.T) {
 	if s.Orders[0].Stage != "Observed" || !s.Orders[0].Seen.Equal(now) {
 		t.Fatal(s)
 	}
-	s.Orders = []order{{ID: o.ID, Stage: "Filled"}}
+	s.Orders = []order{{ID: o.ID, Chain: "TRON", Stage: "Filled"}}
+	tr.track(&s, []order{o})
+	if len(s.Orders) != 2 || !s.Orders[0].Seen.IsZero() || target("=:tr:dest") != "TRON.TRX" {
+		t.Fatal(s)
+	}
+	s.Orders = []order{{ID: o.ID, Chain: "BTC", Stage: "Filled"}}
 	tr.track(&s, []order{o})
 	if len(s.Orders) != 1 || s.Orders[0].Stage != "Filled" || !s.Orders[0].Seen.Equal(now) {
 		t.Fatal(s)

@@ -33,16 +33,21 @@ func rpc(url, method string, out any, params ...any) bool {
 
 var assetName = regexp.MustCompile("^[A-Z0-9.~-]{1,100}$")
 
+// THORNode 3.22.2 common.Asset.ShortCode, case folded for memo parsing.
+var shortCodes = map[string]string{
+	"R": "THOR.RUNE", "B": "BTC.BTC", "E": "ETH.ETH", "G": "GAIA.ATOM", "D": "DOGE.DOGE", "L": "LTC.LTC",
+	"C": "BCH.BCH", "A": "AVAX.AVAX", "S": "BSC.BNB", "F": "BASE.ETH", "TR": "TRON.TRX", "X": "XRP.XRP",
+	"O": "SOL.SOL", "TA": "TAO.TAO", "Z": "ZEC.ZEC", "M": "XMR.XMR", "P": "POL.POL", "U": "SUI.SUI",
+	"DO": "DOT.DOT", "AD": "ADA.ADA",
+}
+
 func target(memo string) string {
 	p := strings.SplitN(strings.ToUpper(memo), ":", 3)
 	if len(p) < 2 || (p[0] != "=" && p[0] != "SWAP" && p[0] != "=<" && p[0] != "S") || !assetName.MatchString(p[1]) {
 		return ""
 	}
-	switch p[1] {
-	case "B":
-		return "BTC.BTC"
-	case "E":
-		return "ETH.ETH"
+	if full, ok := shortCodes[p[1]]; ok {
+		return full
 	}
 	return p[1]
 }
@@ -111,6 +116,7 @@ func ethereum(v vault) ([]order, string) {
 	var rows []order
 	for _, x := range block.Transactions {
 		if o, ok := deposit(v, x, now); ok {
+			o.Seen = time.Now().UTC()
 			rows = append(rows, o)
 		}
 	}
@@ -202,6 +208,7 @@ func (t *tracker) bitcoinPool(v vault) ([]order, string) {
 				t.scanned++
 			}
 			if o, ok := payment(v, r.Result); ok && next[r.Result.Txid] {
+				o.Seen = time.Now().UTC()
 				rows = append(rows, o)
 			}
 		}
@@ -219,19 +226,23 @@ func (t *tracker) track(s *snapshot, candidates []order) {
 	if t.watch == nil {
 		t.watch = map[string]order{}
 	}
-	known := map[string]bool{}
+	// Affiliate conversions can reuse the inbound ID on a different chain.
+	type origin struct{ chain, id string }
+	known := map[origin]bool{}
 	for i, o := range s.Orders {
-		known[o.ID] = true
-		if old, ok := t.watch[o.ID]; ok {
+		known[origin{o.Chain, o.ID}] = true
+		if old, ok := t.watch[o.ID]; ok && old.Chain == o.Chain {
 			s.Orders[i].Seen = old.Seen
 		}
 	}
 	for _, o := range candidates {
-		if known[o.ID] {
+		if known[origin{o.Chain, o.ID}] {
 			continue
 		}
-		o.Seen = s.Time
-		if old, ok := t.watch[o.ID]; ok {
+		if o.Seen.IsZero() {
+			o.Seen = s.Time
+		}
+		if old, ok := t.watch[o.ID]; ok && old.Chain == o.Chain {
 			o.Seen = old.Seen
 		}
 		if len(t.watch) < 128 || !t.watch[o.ID].Seen.IsZero() {
@@ -239,7 +250,7 @@ func (t *tracker) track(s *snapshot, candidates []order) {
 		} else {
 			s.Sources["Stages"] = "partial"
 		}
-		known[o.ID] = true
+		known[origin{o.Chain, o.ID}] = true
 		s.Orders = append(s.Orders, o)
 	}
 	budget := 4
@@ -248,7 +259,7 @@ func (t *tracker) track(s *snapshot, candidates []order) {
 			delete(t.watch, id)
 			continue
 		}
-		if known[id] {
+		if known[origin{o.Chain, id}] {
 			continue
 		}
 		o.Stage = "Unconfirmed"
