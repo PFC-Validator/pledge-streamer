@@ -159,7 +159,7 @@ func (t *tracker) bitcoinPool(v vault) ([]order, string) {
 		t.pool = nil
 		t.btcVault = v.Address
 	}
-	if time.Since(t.lastBTC) < 15*time.Second {
+	if time.Since(t.lastBTC) < 5*time.Second {
 		return t.bitcoin, t.btcState
 	}
 	var info struct {

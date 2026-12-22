@@ -1,6 +1,6 @@
 package main
 
-import "fmt"
+import "sync"
 
 // These are observations, not prices or trading instructions. Each REST
 // response must attest the Comet height, including the optional quote probe.
@@ -28,7 +28,22 @@ func readPools(s *snapshot) string {
 		Fee uint64 `json:"native_tx_fee_rune,string"`
 	}
 	get := func(path string, dst any) bool { return readAt(*lcd+"/thorchain/"+path, nil, dst, s.Height) == nil }
-	if !get("mimir", &mimir) || !get("network", &network) || !get("pools", &p.Pools) || len(p.Pools) == 0 || network.Fee == 0 {
+	var probe struct {
+		Output uint64 `json:"expected_amount_out,string"`
+	}
+	// Same height and read count, no serial network waits. Only accept
+	// independently verified responses, including the non-funded probe.
+	const quote = "quote/swap?from_asset=BTC~BTC&to_asset=LTC~LTC&amount=100000&streaming_quantity=1&destination=thor1qqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqq4yeyjz"
+	var wg sync.WaitGroup
+	var ok [4]bool
+	for i, task := range [...]struct {
+		path string
+		dst  any
+	}{{"mimir", &mimir}, {"network", &network}, {"pools", &p.Pools}, {quote, &probe}} {
+		wg.Go(func() { ok[i] = get(task.path, task.dst) })
+	}
+	wg.Wait()
+	if !ok[0] || !ok[1] || !ok[2] || len(p.Pools) == 0 || network.Fee == 0 {
 		return "unavailable"
 	}
 	active := func(key string) bool { return mimir[key] > 0 && mimir[key] <= s.Height }
@@ -45,11 +60,7 @@ func readPools(s *snapshot) string {
 	p.L1Floor = mimir["L1SLIPMINBPS"]
 	p.FeeRune = network.Fee
 	p.DynamicL1 = mimir["L1DYNAMICFEEENABLED"] > 0
-	var probe struct {
-		Output uint64 `json:"expected_amount_out,string"`
-	}
-	// A non-funded address, as in the THOR trade quote regression fixtures.
-	if get(fmt.Sprintf("quote/swap?from_asset=BTC~BTC&to_asset=LTC~LTC&amount=%d&streaming_quantity=1&destination=thor1qqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqq4yeyjz", 100000), &probe) {
+	if ok[3] {
 		p.Reference = probe.Output
 	}
 	s.State = &p
