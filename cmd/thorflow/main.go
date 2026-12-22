@@ -19,17 +19,18 @@ import (
 )
 
 var (
-	withPools = flag.Bool("pools", false, "include pinned pool depths and fee parameters")
-	lcd       = flag.String("lcd", "", "THORNode REST URL")
-	comet     = flag.String("comet", "", "same THORNode Comet URL")
-	eth       = flag.String("eth", "", "Ethereum JSON-RPC URL")
-	btc       = flag.String("btc", "", "Bitcoin JSON-RPC URL")
-	authDir   = flag.String("btc-auth-dir", "", "mounted Bitcoin RPC user and password files")
-	auth      = flag.String("btc-auth", "", "file containing Bitcoin RPC user:password")
-	listen    = flag.String("listen", "127.0.0.1:8820", "private listener")
-	client    = http.Client{Timeout: 3 * time.Second, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
-	thorID    = regexp.MustCompile("^(0[xX])?[A-Fa-f0-9]{64}(-[0-9]+)?$|^[1-9A-HJ-NP-Za-km-z]{64,88}$")
-	validID   = regexp.MustCompile("^[A-Fa-f0-9]{64}$")
+	committedPort = flag.Int("committed-port", 0, "use local non-voting commit feed (8804), no external fallback")
+	withPools     = flag.Bool("pools", false, "include pinned pool depths and fee parameters")
+	lcd           = flag.String("lcd", "", "THORNode REST URL")
+	comet         = flag.String("comet", "", "same THORNode Comet URL")
+	eth           = flag.String("eth", "", "Ethereum JSON-RPC URL")
+	btc           = flag.String("btc", "", "Bitcoin JSON-RPC URL")
+	authDir       = flag.String("btc-auth-dir", "", "mounted Bitcoin RPC user and password files")
+	auth          = flag.String("btc-auth", "", "file containing Bitcoin RPC user:password")
+	listen        = flag.String("listen", "127.0.0.1:8820", "private listener")
+	client        = http.Client{Timeout: 3 * time.Second, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
+	thorID        = regexp.MustCompile("^(0[xX])?[A-Fa-f0-9]{64}(-[0-9]+)?$|^[1-9A-HJ-NP-Za-km-z]{64,88}$")
+	validID       = regexp.MustCompile("^[A-Fa-f0-9]{64}$")
 )
 
 type order struct {
@@ -252,6 +253,26 @@ func fills(events []event, h int64) []order {
 	}
 	return rows
 }
+
+// Comet status can advance before FinalizeBlock results exist. A
+// watchdog must never turn this interval into a partial decision.
+func (t *tracker) loadFills(h int64) bool {
+	var b struct {
+		Result struct {
+			Height string
+			Events []event `json:"finalize_block_events"`
+		}
+	}
+	height := strconv.FormatInt(h, 10)
+	if request(*comet+"/block_results?height="+height, nil, &b) == nil && b.Result.Height == height {
+		if t.history == nil {
+			t.history = map[int64][]order{}
+		}
+		t.history[h] = fills(b.Result.Events, h)
+		return true
+	}
+	return false
+}
 func (t *tracker) recent(s *snapshot) string {
 	if t.history == nil {
 		t.history = map[int64][]order{}
@@ -265,16 +286,7 @@ func (t *tracker) recent(s *snapshot) string {
 	for h := s.Height; h > s.Height-20; h-- {
 		if _, ok := t.history[h]; !ok && budget > 0 {
 			budget--
-			var b struct {
-				Result struct {
-					Height string
-					Events []event `json:"finalize_block_events"`
-				}
-			}
-			height := strconv.FormatInt(h, 10)
-			if request(*comet+"/block_results?height="+height, nil, &b) == nil && b.Result.Height == height {
-				t.history[h] = fills(b.Result.Events, h)
-			}
+			t.loadFills(h)
 		}
 		if r, ok := t.history[h]; ok {
 			s.Blocks++
@@ -287,13 +299,23 @@ func (t *tracker) recent(s *snapshot) string {
 	}
 	return "live"
 }
-func (t *tracker) sample(previous string, trigger string) snapshot {
+func (t *tracker) sample(previous string, trigger string, committed *commit) snapshot {
 	s := snapshot{Network: "thorchain-1", Time: time.Now().UTC(), Sources: map[string]string{"BTC": "not configured", "ETH": "not configured", "Queue": "unavailable", "Fills": "unavailable"}}
-	s.Sources["THOR"] = t.head(&s)
+	if committed != nil && t.anchored {
+		s.Sources["THOR"] = "live"
+		s.Height, s.HeadTime, s.HeadHash = committed.Height, committed.Time, committed.Hash
+	} else {
+		s.Sources["THOR"] = t.head(&s)
+	}
 	if s.Sources["THOR"] != "live" {
 		return s
 	}
 	if s.HeadHash == previous {
+		return snapshot{}
+	}
+	if (trigger == "watchdog" || trigger == "startup") && !t.loadFills(s.Height) {
+		// A pending header wakes us immediately. In watchdog-only mode
+		// retry on the next status tick, with stale data expiring downstream.
 		return snapshot{}
 	}
 	s.Trigger = trigger
@@ -373,13 +395,16 @@ func main() {
 	var current feed
 	go func() {
 		t := tracker{}
+		if *committedPort != 0 {
+			t.follow(&current, *committedPort)
+			return
+		}
 		wake := make(chan struct{}, 1)
 		go watchHeaders(*comet, wake)
-		tick := time.NewTicker(time.Second)
-		defer tick.Stop()
+
 		previous, trigger := "", "startup"
 		for {
-			s := t.sample(previous, trigger)
+			s := t.sample(previous, trigger, nil)
 			if s.Network != "" {
 				data, _ := json.Marshal(s)
 				current.publish(s.Height, data)
@@ -388,16 +413,21 @@ func main() {
 					previous = s.HeadHash
 				}
 			}
+			// No status polling while the subscription is healthy.
+			delay := 10 * time.Second
+			if previous == "" || trigger == "watchdog" {
+				delay = time.Second
+			}
 			select {
 			case <-wake:
 				trigger = "header"
-			case <-tick.C:
+			case <-time.After(delay):
 				trigger = "watchdog"
 			}
 		}
 	}()
 	mux := http.NewServeMux()
 	mux.Handle("GET /flow", &current)
-	srv := http.Server{Addr: *listen, Handler: mux, ReadHeaderTimeout: 2 * time.Second, WriteTimeout: 5 * time.Second}
+	srv := http.Server{Addr: *listen, Handler: mux, ReadHeaderTimeout: 2 * time.Second, WriteTimeout: 15 * time.Second}
 	log.Fatal(srv.ListenAndServe())
 }

@@ -45,3 +45,20 @@ func TestScheduledStartBoundToHeight(t *testing.T) {
 		t.Fatal("wrong round")
 	}
 }
+
+func TestCommittedHeadChecks(t *testing.T) {
+	now := time.Now()
+	h := commit{Chain: "thorchain-1", Height: 29214171, Hash: fmt.Sprintf("%064x", 1), Root: fmt.Sprintf("%064x", 2), Time: now}
+	if !h.valid(29214170, now) || h.valid(h.Height, now) || h.valid(0, now.Add(31*time.Second)) {
+		t.Fatal("height or age")
+	}
+	h.Chain = "other"
+	if h.valid(0, now) {
+		t.Fatal("chain")
+	}
+	h.Chain = "thorchain-1"
+	h.Root = ""
+	if h.valid(0, now) {
+		t.Fatal("root")
+	}
+}

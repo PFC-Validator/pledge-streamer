@@ -94,12 +94,16 @@ func (f *feed) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	after, _ := strconv.ParseInt(r.URL.Query().Get("after"), 10, 64)
 	f.mu.Lock()
 	if after > 0 && after == f.height {
+		timeout := 1800 * time.Millisecond
+		if r.URL.Query().Get("wait") == "block" {
+			timeout = 12 * time.Second
+		}
 		changed := f.changed
 		f.mu.Unlock()
 		select {
 		case <-r.Context().Done():
 			return
-		case <-time.After(1800 * time.Millisecond):
+		case <-time.After(timeout):
 			w.WriteHeader(http.StatusNoContent)
 			return
 		case <-changed:
