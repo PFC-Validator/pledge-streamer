@@ -1,0 +1,13 @@
+#!/bin/bash
+set -euo pipefail
+cd "$(dirname "$0")"
+export GOWORK=off
+dest=$(mktemp -d)
+cp -R "$(go env GOMODCACHE)/github.com/cometbft/cometbft@v0.38.27/." "$dest/"
+chmod -R u+w "$dest"
+cp -R admission "$dest/mempool/"
+cp comet_test.go.in "$dest/mempool/observer_test.go"
+patch -s -d "$dest" -p1 < comet-0.38.27.patch
+echo "$dest"
+cd "$dest"
+go test -count=1 -short ./mempool/admission ./mempool

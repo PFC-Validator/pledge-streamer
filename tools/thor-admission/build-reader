@@ -1,0 +1,33 @@
+#!/bin/bash
+set -euo pipefail
+cd "$(dirname "$0")"
+export GOWORK=off
+root=$PWD
+mer=${MERIDIAN:-../../../pledge-meridian}
+rev=774db8a8a96ecbe5588ee1844f9a1117193109cd
+stage=$(mktemp -d)
+echo "Stage: $stage"
+mkdir "$stage/mer" "$stage/output"
+git -C "$mer" archive "$rev" chain/thorchain/abci scripts/pin-streamer scripts/stage-reader-comet chain/native/comet-votes.patch go.mod go.sum host/committed | tar -C "$stage/mer" -x
+python3 reader/stage.py "$stage/mer"
+cd "$stage/mer/chain/thorchain/abci"
+cp go.mod "$stage/reader.mod"
+cp go.sum "$stage/reader.sum"
+mod=$stage/reader.mod
+../../../scripts/pin-streamer "$mod"
+test "$(go list -modfile="$mod" -mod=readonly -m -f '{{.Version}}' github.com/cometbft/cometbft)" = v0.38.27
+comet=$(go list -modfile="$mod" -mod=readonly -m -f '{{.Dir}}' github.com/cometbft/cometbft)
+python3 ../../../scripts/stage-reader-comet "$mod" "$comet" "$stage"
+cp -R "$root/admission" "$stage/comet/mempool/"
+patch -s -d "$stage/comet" -p1 < "$root/comet-0.38.27.patch"
+cp "$root/comet_test.go.in" "$stage/comet/mempool/observer_test.go"
+go test -short -count=1 -mod=readonly -modfile="$mod" . github.com/cometbft/cometbft/mempool/admission
+export GOOS=linux GOARCH=amd64 CGO_ENABLED=0
+go build -trimpath -mod=readonly -modfile="$mod" -o "$stage/output/thor-consensus" .
+go test -tags=thorchain_offline -mod=readonly -modfile="$mod" -c -o "$stage/test" .
+sed -n '/^docker run/,$p' official.sh | sed 's@-e THOR_TEST=disconnected@-e THOR_TEST=disconnected -e THOR_READER_NODE_KEY=/tmp/fixture/config/observer_node_key.json -e THOR_ADMISSION_ADDR=127.0.0.1:8824@' | sed 's|"$tmp/official"|"$stage/test"|' > "$stage/test-official"
+export stage
+bash -eu "$stage/test-official"
+tag="ghcr.io/pfc-validator/pledge-backend:thor-admission-$(shasum -a 256 "$stage/output/thor-consensus"|cut -c1-16)"
+docker build --platform linux/amd64 -f Dockerfile -t "$tag" "$stage/output"
+echo "$tag"

@@ -85,3 +85,21 @@ func TestForwardedPeer(t *testing.T) {
 		}
 	}
 }
+
+func TestStableIdentity(t *testing.T) {
+	dir := t.TempDir()
+	a, err := identity(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	b, err := identity(dir)
+	if err != nil || !a.Equals(b) {
+		t.Fatal("unexpected key rotation", err)
+	}
+	if err := os.WriteFile(dir+"/observer.json", []byte("bad"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := identity(dir); err == nil {
+		t.Fatal("accepted corrupt key")
+	}
+}

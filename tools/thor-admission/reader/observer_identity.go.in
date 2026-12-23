@@ -1,0 +1,56 @@
+package main
+
+import (
+	"errors"
+	"os"
+	"path/filepath"
+
+	"github.com/cometbft/cometbft/crypto/ed25519"
+	"github.com/cometbft/cometbft/p2p"
+)
+
+// One dedicated, non-validator transport identity on the reader's PVC.
+// The flag is an opt-in, not an arbitrary pathname for loading other keys.
+func observerKey(home, path string) (*p2p.NodeKey, error) {
+	if path == "" {
+		return &p2p.NodeKey{PrivKey: ed25519.GenPrivKey()}, nil
+	}
+	dir := filepath.Join(home, "config")
+	if path != filepath.Join(dir, "observer_node_key.json") {
+		return nil, errors.New("unexpected reader identity path")
+	}
+	st, err := os.Lstat(path)
+	if errors.Is(err, os.ErrNotExist) {
+		tmp, err := os.CreateTemp(dir, ".observer-key-*")
+		if err != nil {
+			return nil, err
+		}
+		defer os.Remove(tmp.Name())
+		if err = tmp.Close(); err != nil {
+			return nil, err
+		}
+		key := &p2p.NodeKey{PrivKey: ed25519.GenPrivKey()}
+		if err = key.SaveAs(tmp.Name()); err != nil {
+			return nil, err
+		}
+		if err = os.Link(tmp.Name(), path); err != nil {
+			return nil, err
+		}
+		return key, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	if !st.Mode().IsRegular() || st.Mode().Perm()&0077 != 0 || st.Size() > 2048 {
+		return nil, errors.New("unsafe reader identity file")
+	}
+	key, err := p2p.LoadNodeKey(path)
+	if err != nil {
+		return nil, errors.New("invalid reader identity file")
+	}
+	priv, ok := key.PrivKey.(ed25519.PrivKey)
+	if !ok || len(priv) != ed25519.PrivateKeySize {
+		return nil, errors.New("bad reader identity type or length")
+	}
+	return key, nil
+}

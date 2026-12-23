@@ -1,0 +1,46 @@
+package main
+
+import (
+	"os"
+	"path/filepath"
+	"testing"
+)
+
+func TestObserverIdentity(t *testing.T) {
+	dir := t.TempDir()
+	cfg := filepath.Join(dir, "config")
+	if err := os.Mkdir(cfg, 0700); err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(cfg, "observer_node_key.json")
+	k, err := observerKey(dir, path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	again, err := observerKey(dir, path)
+	if err != nil || k.ID() != again.ID() {
+		t.Fatal("unstable reader key", err)
+	}
+	ephemeral, err := observerKey(dir, "")
+	if err != nil || k.ID() == ephemeral.ID() {
+		t.Fatal("unexpected persistence", err)
+	}
+	if _, err = observerKey(dir, filepath.Join(cfg, "priv_validator_key.json")); err == nil {
+		t.Fatal("accepted unexpected path")
+	}
+	if err = os.WriteFile(path, []byte("{}"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err = observerKey(dir, path); err == nil {
+		t.Fatal("accepted empty key")
+	}
+	if err = os.Remove(path); err != nil {
+		t.Fatal(err)
+	}
+	if err = os.Symlink("other", path); err != nil {
+		t.Fatal(err)
+	}
+	if _, err = observerKey(dir, path); err == nil {
+		t.Fatal("accepted symlink")
+	}
+}

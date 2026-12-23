@@ -183,7 +183,11 @@ func watch(node, id string, key ed25519.PrivKey) {
 	}
 }
 func main() {
-	key := ed25519.GenPrivKey()
+	key, err := identity(os.Getenv("OBSERVER_KEY_DIR"))
+	if err != nil {
+		log.Fatal(err)
+	}
+	log.Printf("paper observer peer ID %s", p2p.PubKeyToID(key.PubKey()))
 	peers := map[string]string{}
 	ids := map[string]bool{}
 	for _, pin := range strings.Fields(os.Getenv("PEERS")) {

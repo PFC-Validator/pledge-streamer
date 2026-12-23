@@ -1,0 +1,54 @@
+package mempool
+
+import (
+	"encoding/json"
+	"fmt"
+	"net/http"
+	"net/http/httptest"
+	"testing"
+	"time"
+
+	"github.com/cometbft/cometbft/abci/example/kvstore"
+	"github.com/cometbft/cometbft/proxy"
+	"github.com/cometbft/cometbft/types"
+)
+
+func TestThorAdmissionObserver(t *testing.T) {
+	t.Setenv("THOR_ADMISSION_ADDR", "127.0.0.1:0")
+	mp, clean := newMempoolWithApp(proxy.NewLocalClientCreator(kvstore.NewInMemoryApplication()))
+	defer clean()
+	if mp.admissions == nil {
+		t.Fatal("missing admission hook")
+	}
+	srv := httptest.NewServer(mp.admissions)
+	defer srv.Close()
+	client := &http.Client{Timeout: 3 * time.Second}
+	response, err := client.Get(srv.URL + "/admissions")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer response.Body.Close()
+	dec := json.NewDecoder(response.Body)
+	var first map[string]any
+	if err := dec.Decode(&first); err != nil || first["heartbeat"] != true {
+		t.Fatal(first, err)
+	}
+	tx := types.Tx("x=y")
+	if err := mp.CheckTx(tx, nil, TxInfo{}); err != nil {
+		t.Fatal(err)
+	}
+	var evt map[string]any
+	if err := dec.Decode(&evt); err != nil || evt["sequence"] != float64(1) || evt["hash"] != fmt.Sprintf("%X", tx.Hash()) || evt["source"] != "comet-post-addtx" || mp.Size() != 1 {
+		t.Fatal(evt, err, mp.Size())
+	}
+	if err := mp.CheckTx(tx, nil, TxInfo{}); err == nil {
+		t.Fatal("duplicate accepted")
+	}
+	tx = types.Tx("y=z")
+	if err := mp.CheckTx(tx, nil, TxInfo{}); err != nil {
+		t.Fatal(err)
+	}
+	if err := dec.Decode(&evt); err != nil || evt["sequence"] != float64(2) || evt["hash"] != fmt.Sprintf("%X", tx.Hash()) || mp.Size() != 2 {
+		t.Fatal(evt, err, mp.Size())
+	}
+}

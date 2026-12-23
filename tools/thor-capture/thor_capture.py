@@ -1,4 +1,5 @@
 """Read-only THORChain Comet gossip. One monotonic receipt clock across pinned peers."""
+import admissions
 import base64
 import hashlib
 import http.client
@@ -18,6 +19,8 @@ latest = {}
 pending = {}
 sources = {}
 peers = {}
+admission = dict(node=os.getenv("ADMISSION_NODE"), connected=False, observations=0,
+                 missing=0, gaps=0, last_at=None)
 snapshots = {}
 sample_sources = {}
 committed = {}
@@ -191,6 +194,8 @@ def start():
     threading.Thread(target=consume, daemon=True).start()
     for i, node in enumerate(NODES):
         threading.Thread(target=sample, args=(node, i/len(NODES)), daemon=True).start()
+    if admission["node"]:
+        threading.Thread(target=admissions.watch, args=(admission["node"], admission, ROOT), daemon=True).start()
     threading.Thread(target=monitor, daemon=True).start()
 
 
@@ -204,7 +209,7 @@ def monitor():
             state = {n: v.copy() for n, v in peers.items()}
             rpc = {n: v for n, (_, v) in latest.items()}
         put(ROOT/"fleet.json", dict(at=stamp(), source="comet-p2p", session=session,
-            fresh=sorted(fresh), direct=sorted(n for n in state if state[n]["connected"]), nodes=rpc, peers=state))
+            fresh=sorted(fresh), direct=sorted(n for n in state if state[n]["connected"]), nodes=rpc, peers=state, admission=admission.copy()))
         for file in ROOT.glob("*-??????????.jsonl"):
             if time.time()-file.stat().st_mtime > 7*86400:
                 file.unlink()

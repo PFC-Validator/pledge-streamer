@@ -1,0 +1,50 @@
+--- a/mempool/clist_mempool.go
++++ b/mempool/clist_mempool.go
+@@ -14,6 +14,7 @@
+ 	"github.com/cometbft/cometbft/libs/log"
+ 	cmtmath "github.com/cometbft/cometbft/libs/math"
+ 	cmtsync "github.com/cometbft/cometbft/libs/sync"
++	"github.com/cometbft/cometbft/mempool/admission"
+ 	"github.com/cometbft/cometbft/proxy"
+ 	"github.com/cometbft/cometbft/types"
+ )
+@@ -24,8 +25,9 @@
+ // mempool uses a concurrent list structure for storing transactions that can
+ // be efficiently accessed by multiple concurrent readers.
+ type CListMempool struct {
+-	height   atomic.Int64 // the last block Update()'d to
+-	txsBytes atomic.Int64 // total size of mempool, in bytes
++	admissions *admission.Stream
++	height     atomic.Int64 // the last block Update()'d to
++	txsBytes   atomic.Int64 // total size of mempool, in bytes
+ 
+ 	// notify listeners (ie. consensus) when txs are available
+ 	notifiedTxsAvailable atomic.Bool
+@@ -92,6 +94,7 @@
+ 		option(mp)
+ 	}
+ 
++	mp.admissions = admission.Optional("comet-post-addtx")
+ 	return mp
+ }
+ 
+@@ -422,7 +425,8 @@
+ 			}
+ 
+ 			// Check transaction not already in the mempool
+-			if e, ok := mem.txsMap.Load(types.Tx(tx).Key()); ok {
++			txKey := types.Tx(tx).Key()
++			if e, ok := mem.txsMap.Load(txKey); ok {
+ 				memTx := e.(*clist.CElement).Value.(*mempoolTx)
+ 				memTx.addSender(txInfo.SenderID)
+ 				mem.logger.Debug(
+@@ -443,6 +447,9 @@
+ 			}
+ 			memTx.addSender(txInfo.SenderID)
+ 			mem.addTx(memTx)
++			if mem.admissions != nil {
++				mem.admissions.Accept(time.Now(), txKey, memTx.height)
++			}
+ 			mem.logger.Debug(
+ 				"added good transaction",
+ 				"tx", types.Tx(tx).Hash(),
