@@ -1,9 +1,10 @@
-"""Read-only THORChain Comet snapshots. Native observation time is RPC receipt."""
+"""Read-only THORChain Comet gossip. One monotonic receipt clock across pinned peers."""
 import base64
 import hashlib
 import http.client
 import json
 import os
+import subprocess
 import threading
 import time
 from datetime import datetime, timezone
@@ -16,6 +17,10 @@ lock = threading.Lock()
 latest = {}
 pending = {}
 sources = {}
+peers = {}
+snapshots = {}
+sample_sources = {}
+committed = {}
 local = threading.local()
 
 
@@ -67,6 +72,7 @@ def sample(node, delay):
     check = 0
     last = 0
     known = set()
+    check_status = 0
     while True:
         start = time.monotonic()
         try:
@@ -81,13 +87,26 @@ def sample(node, delay):
                 if anchor["block_id"]["hash"] != expected:
                     raise ValueError("fork mismatch")
                 check = start + 3600
-            if stats["ok"] % 5 == 0:
+            if start >= check_status:
                 s = get(node, "/status")
                 sync = s["sync_info"]
                 age = time.time() - datetime.fromisoformat(sync["latest_block_time"].replace("Z", "+00:00")).timestamp()
                 if s["node_info"]["network"] != "thorchain-1" or sync["catching_up"] or not -5 <= age <= 40:
                     raise ValueError("wrong network, syncing or stale")
+                if s["node_info"]["id"] != pins[node]:
+                    raise ValueError("peer identity mismatch")
+                check_status = start + 15
                 stats.update(height=int(sync["latest_block_height"]), peer=s["node_info"]["id"])
+            with lock:
+                direct = peers[node]["connected"]
+                if direct:
+                    snapshots.pop(node, None)
+                    latest[node] = (time.monotonic(), stats.copy())
+            if direct:
+                known.clear()
+                last = 0
+                time.sleep(1)
+                continue
             data = get(node, "/unconfirmed_txs?limit=100")
             at = stamp()
             txs = {digest(t): t for t in data.get("txs") or []}
@@ -102,19 +121,19 @@ def sample(node, delay):
             stats["observations"] += len(new)
             stats.update(at=at, total=total, gap_ms=gap, error=None)
             with lock:
-                raw = {h: txs[h] for h in new if h not in sources}
+                raw = {h: txs[h] for h in new if h not in sample_sources}
                 journal(node, [at, total, len(txs), gap, new, raw])
                 for h in new:
-                    sources[h] = time.monotonic()
+                    sample_sources[h] = time.monotonic()
                 latest[node] = (last, stats.copy())
-                pending[node] = (last, txs)
+                snapshots[node] = (last, txs)
             known = set(txs)
         except Exception as exc:
             stats["errors"] += 1
             stats["error"] = str(exc)[:150]
             with lock:
                 latest[node] = (0, stats.copy())
-                pending.pop(node, None)
+                snapshots.pop(node, None)
             if stats["errors"] % 30 == 1:
                 print(node, stats["error"], flush=True)
             time.sleep(2)
@@ -123,10 +142,53 @@ def sample(node, delay):
 
 def live():
     with lock:
-        return {n: v for n, (t, v) in latest.items() if time.monotonic()-t < 4}
+        return {n: h for n, (t, h) in latest.items() if time.monotonic()-t < 4}
+
+
+def handle(e):
+    node = e["Node"]
+    s = peers[node]
+    now = time.monotonic()
+    if e["Kind"] != "tx":
+        s["connected"] = e["Kind"] == "connected"
+        s["since"] = e["At"]
+        s["p2p_error"] = e.get("Error")
+        s["gaps"] += not s["connected"]
+        journal("relays", [session, e["NS"], e["At"], node, e["Kind"], e.get("Error")])
+        print("p2p", node, e["Kind"], e.get("Error", ""), flush=True)
+        return
+    for tx in e["Txs"]:
+        h = digest(tx)
+        s["observations"] += 1
+        s["at"] = e["At"]
+        raw = None if h in sources else tx
+        journal("relays", [session, e["NS"], e["At"], node, "tx", h, raw])
+        if raw:
+            sources[h] = now
+        if (node == "native" or now - latest.get(node, (0,))[0] < 4) and h not in committed:
+            pending.setdefault(h, (now, tx))
+
+
+def consume():
+    try:
+        for line in reader.stdout:
+            with lock:
+                handle(json.loads(line))
+    finally:
+        # Do not leave the decision engine silently running on an empty pipe.
+        os._exit(1)
 
 
 def start():
+    global reader, session, pins
+    session = os.urandom(8).hex()
+    pins = dict(p.split("=") for p in os.environ["PEERS"].split())
+    if set(pins) != set(NODES) | {"native"}:
+        raise ValueError("peer inventory mismatch")
+    for node in pins:
+        peers[node] = dict(peer=pins[node], connected=False, observations=0, gaps=0)
+    reader = subprocess.Popen(["/bin/thor-relays"], stdin=subprocess.PIPE, stdout=subprocess.PIPE)
+    threading.Thread(target=consume, daemon=True).start()
     for i, node in enumerate(NODES):
         threading.Thread(target=sample, args=(node, i/len(NODES)), daemon=True).start()
     threading.Thread(target=monitor, daemon=True).start()
@@ -134,11 +196,15 @@ def start():
 
 def monitor():
     while True:
+        fresh = live()
         with lock:
-            for h in [h for h, t in sources.items() if time.monotonic()-t > 90]:
-                del sources[h]
-            state = {n: v for n, (_, v) in latest.items()}
-        put(ROOT/"fleet.json", dict(at=stamp(), fresh=sorted(live()), nodes=state))
+            for cache in (sources, committed, sample_sources):
+                for h in [h for h, t in cache.items() if time.monotonic()-t > 90]:
+                    del cache[h]
+            state = {n: v.copy() for n, v in peers.items()}
+            rpc = {n: v for n, (_, v) in latest.items()}
+        put(ROOT/"fleet.json", dict(at=stamp(), source="comet-p2p", session=session,
+            fresh=sorted(fresh), direct=sorted(n for n in state if state[n]["connected"]), nodes=rpc, peers=state))
         for file in ROOT.glob("*-??????????.jsonl"):
             if time.time()-file.stat().st_mtime > 7*86400:
                 file.unlink()
@@ -164,11 +230,22 @@ def block(node, h):
                               event=e["type"], comet=txid))
     pools = get(node, f"/thorchain/pools?height={h}", h)
     mimir = get(node, f"/thorchain/mimir?height={h}", h)
+    fresh = live()
     with lock:
-        active = {k: v for k, (t, v) in pending.items() if time.monotonic()-t <= 1.6}
-        flow = {k: v for n in sorted(active) for k, v in active[n].items()}
-    for k in ids:
-        flow.pop(k, None)
+        now = time.monotonic()
+        direct = sorted(n for n in peers if peers[n]["connected"])
+        fallback = sorted(n for n, (t, _) in snapshots.items() if now-t <= 1.6 and n not in direct)
+        active = (set(direct) & set(fresh)) | set(fallback)
+        for txid in ids:
+            committed[txid] = now
+            pending.pop(txid, None)
+        for k in [k for k, (t, _) in pending.items() if now-t > 12]:
+            del pending[k]
+        flow = {k: tx for n in fallback for k, tx in snapshots[n][1].items() if k not in committed}
+        flow.update({k: tx for k, (_, tx) in pending.items()})
+    round_no = int(b["block"]["last_commit"]["round"])
+    reader.stdin.write(json.dumps(dict(Height=h, Round=round_no)).encode()+b"\n")
+    reader.stdin.flush()
     return dict(height=h, time=header["time"], hash=b["block_id"]["hash"],
                 parent=header["last_block_id"]["hash"], source=node, at=stamp(),
-                coverage=sorted(active), swaps=swaps, committed=ids), pools, mimir, flow
+                direct=direct, fallback=fallback, coverage=sorted(active), swaps=swaps, committed=ids), pools, mimir, flow
