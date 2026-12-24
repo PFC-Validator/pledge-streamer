@@ -142,3 +142,25 @@ func (o *onlyReader) previews(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Content-Type", "application/json")
 	_ = json.NewEncoder(w).Encode(p.hints)
 }
+
+// A signed block timestamp can already be one block interval old when
+// the RPC publishes its commit. Allow one observed interval plus three
+// seconds of reader latency, bounded even after a prolonged chain halt.
+// This gate only schedules speculative reads. The verified results and
+// store proofs still require the next authenticated header.
+func previewCurrent(prev, tip *checkedBlock, now time.Time) bool {
+	if tip == nil || tip.header.Header == nil {
+		return false
+	}
+	window := 6 * time.Second
+	if prev != nil && prev.header.Header != nil {
+		if tip.header.Height <= prev.header.Height {
+			return false
+		}
+		if tip.header.Height == prev.header.Height+1 {
+			spacing := tip.header.Time.Sub(prev.header.Time)
+			window = min(12*time.Second, max(window, spacing+3*time.Second))
+		}
+	}
+	return now.Sub(tip.header.Time) < window
+}

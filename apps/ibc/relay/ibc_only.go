@@ -690,6 +690,7 @@ func (o *onlyReader) loop(ctx context.Context, blocks <-chan blockHint) error {
 		if hint.block != nil && (hint.block.Height <= o.cfg.IBCOnly.Height || o.last != nil && hint.block.Height <= o.last.header.Height) {
 			continue
 		}
+		previous := o.last
 		success, waiting := false, false
 		for i := range o.sources {
 			idx := (o.active + i) % len(o.sources)
@@ -704,7 +705,7 @@ func (o *onlyReader) loop(ctx context.Context, blocks <-chan blockHint) error {
 			if err == nil {
 				pending = blockHint{}
 				success = true
-				if o.cfg.IBCOnly.Fast && !o.cfg.IBCOnly.ProofOnly && time.Since(o.last.header.Time) < 6*time.Second {
+				if o.cfg.IBCOnly.Fast && !o.cfg.IBCOnly.ProofOnly && previewCurrent(previous, o.last, time.Now()) {
 					go o.prefetch(ctx, idx, o.last.header.Height)
 				}
 				break

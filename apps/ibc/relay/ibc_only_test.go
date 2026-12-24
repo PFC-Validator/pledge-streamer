@@ -371,3 +371,32 @@ func TestPathPrefetchStillVerifies(t *testing.T) {
 		t.Fatal("failed normal read fallback", e)
 	}
 }
+
+func TestPreviewCurrent(t *testing.T) {
+	stamp := time.Unix(1700000000, 0)
+	block := func(height int64, at time.Time) *checkedBlock {
+		return &checkedBlock{header: cm.SignedHeader{Header: &cm.Header{Height: height, Time: at}}}
+	}
+	tip := block(100, stamp)
+	for _, tt := range []struct {
+		name string
+		prev *checkedBlock
+		age  time.Duration
+		want bool
+	}{
+		{"bootstrap", nil, 5 * time.Second, true},
+		{"bootstrap stale", nil, 6 * time.Second, false},
+		{"no advance", tip, time.Millisecond, false},
+		{"gap", block(98, stamp.Add(-12*time.Second)), 7 * time.Second, false},
+		{"fast", block(99, stamp.Add(-time.Second)), 6 * time.Second, false},
+		{"one slow interval", block(99, stamp.Add(-6*time.Second)), 6800 * time.Millisecond, true},
+		{"behind", block(99, stamp.Add(-6*time.Second)), 9 * time.Second, false},
+		{"halt", block(99, stamp.Add(-time.Hour)), 12 * time.Second, false},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			if got := previewCurrent(tt.prev, tip, stamp.Add(tt.age)); got != tt.want {
+				t.Fatalf("previewCurrent = %v, want %v", got, tt.want)
+			}
+		})
+	}
+}
