@@ -60,13 +60,48 @@ To run the optional read-only check on forwarded ports, set `STREAMER_TEST_CHAIN
 
 ### Timeout recovery after pruning
 
-The observer holds up to 2,048 block times and 512 events. A live source worker queues up to 4,096 outstanding jobs in its signing journal. A background writer retrieves each observed outgoing transfer from local committed results, checks its outstanding commitment and saves the exact IBC packet under `<journal>.packets/`. This works even if the peer is offline. Receives and acknowledgements still use the normal peer evidence. Unsigned clients do not create a journal.
+The observer holds up to 2,048 block times and 512 events. The live signing journal reserves 4,096 slots for receives and acknowledgements combined. Each local transfer channel has a separate allowance for open sends. A full channel keeps its existing packets and cannot consume another channel’s allowance or the receive and acknowledgement slots. A background writer retrieves each observed outgoing transfer from local committed results, checks its outstanding commitment and saves the exact IBC packet under `<journal>.packets/`. This works even if the peer is offline. Receives and acknowledgements still use the normal peer evidence. Unsigned clients do not create a journal.
 
-Keep the JSON file, lock and packet directory together on the same persistent volume. The directory is private (0700) and files are private (0600). The packets include addresses, values and memos. Restrict volume and backup access like the journal itself. Budget up to 66 KiB per packet plus filesystem overhead. Back up a consistent snapshot. Never clear reservations or copy a journal to another signer.
+Set `"timeout_limits": {"channel-1": 1024, "channel-255": 2048}` in the worker configuration to override individual local channels. Values range from 1 to 4,096. The default of 4,096 preserves the former maximum for a single stalled route. It is provisional until operators measure peak open sends. Size each allowance for the peak outstanding count plus the sends expected during the longest peer outage to cover. Test beyond that fill time. A lower limit leaves existing jobs intact until they drain. Budget storage for the **sum** of the channel limits. At the default, each channel can add 264 MiB of packet records plus journal and filesystem overhead.
+
+Scrape `GET /metrics` on the live worker's mutual TLS mesh with a trusted client certificate. Watch `streamer_ibc_queue_depth` by worker and kind (`recv`, `ack`, `timeout`). Alert before `streamer_ibc_timeout_depth` reaches `streamer_ibc_timeout_limit` for a local channel. The following metrics share the `streamer_ibc_timeout_` prefix.
+
+| Metric | Meaning |
+| --- | --- |
+| `pending`, `first_pending_sequence` | Rejected sends still in the observer window and the first sequence awaiting retry. Zero means none. |
+| `recovered_total` | Rejected sends subsequently admitted. A receipt or settlement observed before admission also clears the pending entry without counting a recovery. |
+| `missing_total`, `first_missing_sequence` | Rejected sends that left the window without admission or observed settlement. The first sequence persists across restarts. Investigate increases against retained block results. A coverage gap alone cannot establish loss of funds. |
+
+### Local relay latency
+
+Run `go test -tags ibcsim -count=60 -v -run '^TestStreamerRoundTrip$' .` in `apps/ibc/relay`. The fixture checks the received balance and cleared commitment on in-memory chains. With the proof header already available, it times admission, message preparation and durable reservation up to the call into the test chain. Group `ready_to_sim_submit_us` by depth and action. Queue and reservation times are also logged separately.
+
+The #57 comparison alternated builds in batches of 15 on one machine. Each cell gives **median / p95 milliseconds** over 60 actions, with p95 taken at rank 57. The 4,094-send case leaves the original worker two slots for a complete round trip. At 4,096 the original worker rejected the receive, so no acknowledgement followed. The optimized worker completed all 360 actions.
+
+| Stalled sends | Action | Original `cad65f7` | Admission fix `eaf6a07` | Incremental journal |
+| ---: | --- | ---: | ---: | ---: |
+| 0 | Receive | 25.01 / 45.46 | 23.37 / 56.30 | 11.32 / 27.32 |
+| 0 | Acknowledgement | 37.64 / 63.41 | 39.00 / 75.47 | 18.28 / 41.19 |
+| 4,094 | Receive | 37.79 / 88.89 | 34.38 / 142.33 | 13.33 / 36.11 |
+| 4,094 | Acknowledgement | 50.44 / 130.26 | 53.88 / 200.50 | 21.40 / 41.82 |
+| 4,096 | Receive | Rejected | — | 16.69 / 27.71 |
+| 4,096 | Acknowledgement | Unreached | — | 23.71 / 43.62 |
+
+All four matched p95 values fell below 1.05 times the original at the same depth. The admission-only build was timed at the two comparable depths. Disk sync time varied across batches. These results exclude live signing, broadcast, background packet capture and periodic compaction. Repeat P1 on the target networks before claiming production latency.
+
+### Signer journal upgrades and recovery
+
+The worker still syncs each reservation before signing. An ordinary write appends one checksummed record and updates the file length stored in the header. The worker rebuilds the channel index on startup. Once changes reach 16 MiB, the next write replaces the journal with a full checkpoint using a synced temporary file, atomic rename and directory sync. Allow space for both files during compaction.
+
+**Upgrade is one-way.** Stop the worker and take a consistent backup before upgrading. The first change to an existing JSON journal automatically writes the new versioned format at the same path. Older workers cannot open it. After any new signing activity, restoring the old JSON would lose reservations and could authorize duplicate signing.
+
+If the stored length or a checksum disagrees with the file, the worker refuses to start. A crash during an unfinished write can cause this. Preserve the complete files and reconcile the account sequence, transactions and reservations before recovery. Never truncate the journal to make it load.
+
+Keep the signer journal, lock and packet directory together on the same persistent volume. The directory is private (0700) and files are private (0600). The packets include addresses, values and memos. Restrict volume and backup access like the journal itself. Budget up to 66 KiB per packet plus filesystem overhead. Back up a consistent snapshot. Never clear reservations or copy a journal to another signer.
 
 On restart, a saved packet replaces the historical send lookup. Its route, sequence and current source commitment must match. The worker still verifies the channel and client, destination expiry and a fresh non-receipt proof. Corrupt or mismatched packets cannot authorize signing. A timeout reservation survives an ambiguous broadcast. Terminal observations or confirmed completion retire the queued packet, and the writer removes obsolete files.
 
-Older journals load without conversion. While capture is pending or the packet is absent, the worker can still use retained block results. Watch for `timeout packet recovery gap` and `outstanding relay queue is full`. Restore access to the original verified results before pruning if capture failed. A missing send outside the observer window, or a crash before the packet was saved followed by loss of the original results, can still require manual recovery. Keep other relayers available until route coverage and operations have been verified.
+While capture is pending or the packet is absent, the worker can still use retained block results. Watch for `timeout packet recovery gap` and `outstanding relay queue is full`. Restore access to the original verified results before pruning if capture failed. A missing send outside the observer window, or a crash before the packet was saved followed by loss of the original results, can still require manual recovery. Keep other relayers available until route coverage and operations have been verified.
 
 Run the offline recovery exercise from `apps/ibc/relay` with `GOWORK=off go test -tags ibcsim -count=1 -run '^TestPacketTimeoutRefund$' .`. The fixture reopens the journal, clears send history, tests a changed payload, submits the proven timeout to an in-memory IBC chain and checks the refund and cleared commitment.
 

@@ -72,6 +72,7 @@ func TestTimeoutQueueFullDrainsAndRetries(t *testing.T) {
 		item.Hint.Sequence = fmt.Sprint(i + 100)
 		l.Queue[item.id()] = item
 	}
+	l.reindex()
 	local := ibc.Snapshot{Events: []ibc.Event{j.Hint}}
 	require.ErrorIs(t, l.observeSends([]ibc.Route{r}, local), errQueueFull)
 	require.Len(t, l.Queue, maxJobs)
