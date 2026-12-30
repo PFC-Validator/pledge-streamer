@@ -7,7 +7,8 @@ import (
 	"context"
 	"encoding/hex"
 	"errors"
-	"log"
+	"github.com/tendermint/tendermint/libs/pubsub"
+
 	"os"
 	"strings"
 	"sync"
@@ -118,14 +119,14 @@ func Start(ctx context.Context, n *node.Node, c Config) (func(), error) {
 }
 
 type reader struct {
-	config            Config
-	local             []byte
-	state             func() sm.State
-	syncing           func() bool
-	read              appviews.Read
-	votes             *voteMonitor
-	cache             *appviews.Cache
-	observed, emitted int64
+	config   Config
+	local    []byte
+	state    func() sm.State
+	syncing  func() bool
+	read     appviews.Read
+	votes    *voteMonitor
+	cache    *appviews.Cache
+	observer appviews.Observer
 }
 
 func localRead(app proxy.AppConnQuery) appviews.Read {
@@ -157,76 +158,15 @@ func (r *reader) sample(ctx context.Context) {
 	if r.votes != nil {
 		r.votes.refresh(r.state(), r.syncing())
 	}
-	h, ok := r.head()
-	if !ok || h.Height < r.observed || h.Height < r.emitted {
-		if r.cache != nil {
-			r.cache.Clear()
-		}
-		r.observed = 0
-		return
-	}
-	if r.config.OnCommit != nil && h.Height > r.emitted {
-		r.emitted = h.Height
-		event := h
-		event.Hash = bytes.Clone(h.Hash)
-		event.AppHash = bytes.Clone(h.AppHash)
-		r.config.OnCommit(event)
-	}
-	if r.cache == nil || r.observed != 0 && h.Height-r.observed < r.cache.Plan.Every {
-		return
-	}
-	r.observed = h.Height
-	run, cancel := context.WithTimeout(ctx, 1500*time.Millisecond)
-	defer cancel()
-	_, err := r.cache.Observe(run, h, r.read, func() bool {
-		tip, ok := r.head()
-		return ok && tip.Height == h.Height && bytes.Equal(tip.Hash, h.Hash) && bytes.Equal(tip.AppHash, h.AppHash)
-	})
-	if err != nil {
-		r.cache.Clear()
-		log.Printf("view gap at %d: %v", h.Height, err)
-	}
+	r.observer.Sample(ctx, r.head, r.cache, r.read, r.config.OnCommit)
 }
 
 func (r *reader) watch(ctx context.Context, bus *types.EventBus, quit <-chan struct{}) {
-	const id = "streamer-application-views"
-	var sub types.Subscription
-	defer func() {
-		if sub != nil {
-			stop, cancel := context.WithTimeout(context.Background(), time.Second)
-			defer cancel()
-			_ = bus.UnsubscribeAll(stop, id)
+	appviews.Watch(ctx, quit, func(ctx context.Context, id string) (<-chan pubsub.Message, <-chan struct{}) {
+		sub, err := bus.Subscribe(ctx, id, types.EventQueryNewBlock, 16)
+		if err != nil || sub == nil {
+			return nil, nil
 		}
-	}()
-	tick := time.NewTicker(5 * time.Second)
-	defer tick.Stop()
-	for ctx.Err() == nil {
-		if sub == nil {
-			sub, _ = bus.Subscribe(ctx, id, types.EventQueryNewBlock, 16)
-		}
-		r.sample(ctx)
-		if sub == nil {
-			select {
-			case <-ctx.Done():
-				return
-			case <-quit:
-				return
-			case <-tick.C:
-			}
-			continue
-		}
-		select {
-		case <-ctx.Done():
-			return
-		case <-quit:
-			return
-		case <-tick.C:
-		case _, ok := <-sub.Out():
-			if !ok {
-				sub = nil
-			}
-		case <-sub.Cancelled():
-			sub = nil
-		}
-	}
+		return sub.Out(), sub.Cancelled()
+	}, bus.UnsubscribeAll, r.sample)
 }

@@ -152,4 +152,24 @@ func TestArchiveIntegration(t *testing.T) {
 	if err := a.Pool().QueryRow(ctx, `SELECT COUNT(*) FROM transactions WHERE incarnation_id=$1 AND result_code=5 AND gas_used=53`, a.ID()).Scan(&count); err != nil || count != 3 {
 		t.Fatalf("failed transaction count %d: %v", count, err)
 	}
+	// A split writer must confirm the exact state batch, including its root.
+	hash, root := make([]byte, 32), make([]byte, 32)
+	hash[31], root[31] = 6, 9
+	withRoot := json.RawMessage(strings.Replace(string(results(6)), "\"height\"", fmt.Sprintf("\"app_hash\":\"%X\",\"height\"", root), 1))
+	if err := a.Write(ctx, 6, block(6), withRoot, false); err != nil {
+		t.Fatal(err)
+	}
+	if err := a.CaptureState(ctx, 6, hash, root, "v1-test", []StateRecord{}); err != nil {
+		t.Fatal(err)
+	}
+	for _, data := range []string{"[]", "[{}]"} {
+		ok, err := a.HasCapture(ctx, 6, hash, root, "v1-test", json.RawMessage(data))
+		if err != nil || ok != (data == "[]") {
+			t.Fatal("capture confirmation", data, ok, err)
+		}
+	}
+	root[0]++
+	if ok, err := a.HasCapture(ctx, 6, hash, root, "v1-test", json.RawMessage("[]")); err != nil || ok {
+		t.Fatal("wrong application root acknowledged", err)
+	}
 }

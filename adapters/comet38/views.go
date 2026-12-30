@@ -1,7 +1,8 @@
 package comet38
 
 import (
-	"bytes"
+	"github.com/cometbft/cometbft/libs/pubsub"
+
 	"context"
 	"errors"
 	"log"
@@ -61,65 +62,30 @@ func StartViews(ctx context.Context, env *core.Environment, chain, slug string, 
 }
 
 func watchViews(ctx context.Context, env *core.Environment, cache *appviews.Cache, queue chan<- *appviews.Sample, save bool) {
-	const id = "streamer-application-views"
-	var sub types.Subscription
-	defer func() {
-		if sub != nil {
-			_ = env.EventBus.UnsubscribeAll(context.Background(), id)
-		}
-	}()
-	retry := time.NewTicker(5 * time.Second)
-	defer retry.Stop()
-	read := localView(env.ProxyAppQuery)
-	var last int64
-	for ctx.Err() == nil {
-		if sub == nil {
-			sub, _ = env.EventBus.Subscribe(ctx, id, types.EventQueryNewBlock, 16)
-		}
+	var observer appviews.Observer
+	head := func() (appviews.Head, bool) {
 		st, err := env.StateStore.Load()
-		if err != nil || st.ChainID != cache.Plan.ChainID || st.LastBlockHeight < 1 || env.ConsensusReactor.WaitSync() || st.LastBlockHeight < last {
-			cache.Clear()
-			last = 0
-		} else if last == 0 || st.LastBlockHeight-last >= cache.Plan.Every {
-			h := appviews.Head{Height: st.LastBlockHeight, Hash: st.LastBlockID.Hash, AppHash: st.AppHash, Time: st.LastBlockTime}
-			last = h.Height
-			run, cancel := context.WithTimeout(ctx, 1500*time.Millisecond)
-			sample, err := cache.Observe(run, h, read, func() bool {
-				tip, err := env.StateStore.Load()
-				return err == nil && tip.ChainID == st.ChainID && !env.ConsensusReactor.WaitSync() && tip.LastBlockHeight == h.Height && tip.LastBlockID.Equals(st.LastBlockID) && bytes.Equal(tip.AppHash, h.AppHash)
-			})
-			cancel()
-			if err != nil {
-				cache.Clear()
-				log.Printf("view gap at %d: %v", h.Height, err)
-			} else if save {
-				select {
-				case queue <- sample:
-				default:
-					log.Printf("view gap at %d: archive backlog", h.Height)
-				}
-			}
+		if err != nil || st.ChainID != cache.Plan.ChainID || env.ConsensusReactor.WaitSync() {
+			return appviews.Head{}, false
 		}
-		if sub == nil {
-			select {
-			case <-ctx.Done():
-				return
-			case <-retry.C:
-			}
-			continue
-		}
-		select {
-		case <-ctx.Done():
-			return
-		case <-retry.C:
-		case _, ok := <-sub.Out():
-			if !ok {
-				sub = nil
-			}
-		case <-sub.Canceled():
-			sub = nil
-		}
+		return appviews.Head{Height: st.LastBlockHeight, Hash: st.LastBlockID.Hash, AppHash: st.AppHash, Time: st.LastBlockTime}, true
 	}
+	read := localView(env.ProxyAppQuery)
+	appviews.Watch(ctx, nil, func(ctx context.Context, id string) (<-chan pubsub.Message, <-chan struct{}) {
+		sub, err := env.EventBus.Subscribe(ctx, id, types.EventQueryNewBlock, 16)
+		if err != nil || sub == nil {
+			return nil, nil
+		}
+		return sub.Out(), sub.Canceled()
+	}, env.EventBus.UnsubscribeAll, func(ctx context.Context) {
+		if sample := observer.Sample(ctx, head, cache, read, nil); sample != nil && save {
+			select {
+			case queue <- sample:
+			default:
+				log.Printf("view gap at %d: archive backlog", sample.Height)
+			}
+		}
+	})
 }
 
 func saveViews(ctx context.Context, a *archive.Archive, p *appviews.Plan, queue <-chan *appviews.Sample) {
