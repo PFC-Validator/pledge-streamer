@@ -47,17 +47,33 @@ var networks = map[string]profile{p: {"terra", "uluna", "0.020", 40000}, h: {"co
 type end struct{ chain, channel, client, connection string }
 type path struct{ a, b end }
 
-var paths = []path{
+var observationPaths = []path{
 	{end{p, "channel-632", "07-tendermint-439", "connection-452"}, end{h, "channel-614", "07-tendermint-481", "connection-331"}},
 	{end{p, "channel-633", "07-tendermint-440", "connection-453"}, end{o, "channel-11873", "07-tendermint-5303", "connection-4634"}},
 	{end{h, "channel-603", "07-tendermint-469", "connection-318"}, end{o, "channel-11867", "07-tendermint-5299", "connection-4629"}},
 }
 
+var paths = observationPaths
+
+// Select the active fleet once at startup, before any signer or observer runs.
+// Keep the original channel pairs for embedded journal validation and replay.
+func providerOsmoOnly() {
+	delete(networks, p)
+	paths = nil
+	for _, r := range observationPaths {
+		if r.a.chain == h && r.b.chain == o {
+			paths = append(paths, r)
+		}
+	}
+}
+
 func (e end) id() ibc.End { return ibc.End{Chain: e.chain, Channel: e.channel} }
 
-func lanes(id string) []path {
+func lanes(id string) []path { return lanesFor(id, paths) }
+
+func lanesFor(id string, routes []path) []path {
 	var v []path
-	for _, r := range paths {
+	for _, r := range routes {
 		if r.a.chain == id {
 			v = append(v, r)
 		} else if r.b.chain == id {
@@ -231,10 +247,14 @@ func main() {
 	cfg := flag.String("config", "", "testnet observer profiles")
 	live := flag.Bool("broadcast", false, "enable testnet signing via dedicated sockets")
 	prime := flag.Bool("prime-clients", false, "allow one early refresh per light-path client below a mounted reader checkpoint")
+	pair := flag.Bool("provider-osmo-only", false, "run only the provider and osmo-test-5 pair (also set on signers and readiness)")
 	ready := flag.Bool("ready", false, "check local reader readiness")
 	verify := flag.Bool("check-embedded", false, "verify an embedded reader without a signer")
 	chain := flag.String("chain", p, "embedded chain ID for -check-embedded")
 	flag.Parse()
+	if *pair {
+		providerOsmoOnly()
+	}
 	if *verify {
 		ctx, cancel := context.WithTimeout(context.Background(), 50*time.Second)
 		defer cancel()
@@ -249,8 +269,12 @@ func main() {
 	}
 	if *ready {
 		hc := http.Client{Timeout: time.Second}
-		for _, port := range []string{"8871", "8872", "8873"} {
-			res, err := hc.Get("http://127.0.0.1:" + port + "/readyz")
+		for id := range networks {
+			profile, err := native.ForChain(id)
+			if err != nil {
+				log.Fatal(err)
+			}
+			res, err := hc.Get("http://127.0.0.1:" + profile.FeedPort + "/readyz")
 			if err != nil || res.StatusCode != 204 {
 				os.Exit(1)
 			}
@@ -266,19 +290,20 @@ func main() {
 		log.Fatal(err)
 	}
 	var configs []relay.Config
-	if json.Unmarshal(raw, &configs) != nil || len(configs) != 3 {
-		log.Fatal("expected three reader profiles")
+	if json.Unmarshal(raw, &configs) != nil || !validConfigs(configs) {
+		log.Fatal("expected one profile per active testnet")
 	}
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGTERM, os.Interrupt)
 	defer stop()
 	g, run := errgroup.WithContext(ctx)
 	d := &fleet{nodes: map[string]*node{}, wake: make(chan ibc.Event, 128), live: *live}
 	for _, c := range configs {
-		n, ok := networks[c.Chain]
-		if !ok || d.nodes[c.Chain] != nil || !validProfile(c) {
-			log.Fatal("invalid testnet")
+		n := networks[c.Chain]
+		routes := paths
+		if c.Profile != "" {
+			routes = observationPaths
 		}
-		for _, r := range lanes(c.Chain) {
+		for _, r := range lanesFor(c.Chain, routes) {
 			c.Routes = append(c.Routes, ibc.Route{A: r.a.id(), B: r.b.id()})
 		}
 		var w identity
@@ -340,6 +365,20 @@ func main() {
 	if e := g.Wait(); e != nil {
 		log.Fatal(e)
 	}
+}
+
+func validConfigs(configs []relay.Config) bool {
+	if len(configs) != len(networks) {
+		return false
+	}
+	seen := map[string]bool{}
+	for _, c := range configs {
+		if _, ok := networks[c.Chain]; !ok || seen[c.Chain] || !validProfile(c) {
+			return false
+		}
+		seen[c.Chain] = true
+	}
+	return true
 }
 
 func validProfile(c relay.Config) bool {
