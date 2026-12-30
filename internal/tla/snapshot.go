@@ -35,6 +35,7 @@ type day struct {
 	Price float64 `json:"luna_usd"`
 }
 type period struct {
+	Version       string
 	SchemaVersion int
 	AsOf          string `json:"as_of"`
 	BuiltAt       time.Time
@@ -102,10 +103,11 @@ func (b Bundle) Validate() (*View, error) {
 	if p.Repaired > 0 {
 		v.Gaps = append(v.Gaps, fmt.Sprintf("%d repaired pool days", p.Repaired))
 	}
-	// The daily price series can close one UTC day before the holder
+	// The daily price series can lag behind the latest holder
 	// capture. Accept this only when both other documents can be tied
 	// to that same publication. Never impute rewards across dates.
 	captureDay := p.AsOf
+	var multiDay bool
 	if len(b.Current) > 0 {
 		var c current
 		if json.Unmarshal(b.Current, &c) != nil || c.SchemaVersion != 1 || len(c.Pools) == 0 || len(c.Pools) != c.Counts.Pools || c.Accounts == nil {
@@ -120,12 +122,14 @@ func (b Bundle) Validate() (*View, error) {
 			}
 			if len(b.Earning) == 0 || json.Unmarshal(b.ThenNow, &link) != nil ||
 				!link.Holders.ReadAt.Equal(c.CapturedAt) ||
-				c.CapturedAt.UTC().AddDate(0, 0, -1).Format(time.DateOnly) != p.AsOf ||
+				captureDay < p.AsOf ||
 				p.BuiltAt.Before(c.CapturedAt) || p.BuiltAt.After(time.Now().Add(5*time.Minute)) ||
 				p.BuiltAt.UTC().Format(time.DateOnly) != captureDay {
 				return nil, invalid
 			}
 			v.Gaps = append(v.Gaps, fmt.Sprintf("price series through %s, holdings and earnings dated %s, cross-day estimates unavailable", p.AsOf, captureDay))
+			// A stalled price series can span multiple daily publications.
+			multiDay = c.CapturedAt.UTC().AddDate(0, 0, -1).Format(time.DateOnly) != p.AsOf
 			weekly = nil
 		}
 		if c.Counts.Failed > 0 || c.Counts.Limited {
@@ -145,6 +149,7 @@ func (b Bundle) Validate() (*View, error) {
 	}
 	if len(b.Earning) > 0 {
 		var e struct {
+			Version       string
 			SchemaVersion int
 			AsOf          string `json:"as_of"`
 			Accounts      map[string]json.RawMessage
@@ -152,6 +157,9 @@ func (b Bundle) Validate() (*View, error) {
 			BuiltAt       time.Time
 		}
 		if json.Unmarshal(b.Earning, &e) != nil || e.SchemaVersion != 1 || e.AsOf != captureDay || (captureDay != p.AsOf && !e.BuiltAt.Equal(p.BuiltAt)) || e.Accounts == nil || e.BuiltAt.IsZero() {
+			return nil, invalid
+		}
+		if multiDay && (p.Version == "" || e.Version != p.Version) {
 			return nil, invalid
 		}
 		if _, err := time.Parse(time.DateOnly, e.Since); err != nil || e.Since > e.AsOf {

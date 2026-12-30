@@ -63,6 +63,9 @@ func (n *node) notify(s ibc.Snapshot, wake chan<- ibc.Event) {
 		return
 	}
 	for _, ev := range s.Events {
+		if _, active := networks[p]; !active && (ev.Src.Chain == p || ev.Dst.Chain == p) {
+			continue
+		}
 		if ev.Height == s.Blocks[len(s.Blocks)-1].Height && (ev.Kind == ibc.Send || ev.Kind == ibc.WriteAck) {
 			select {
 			case wake <- ev:

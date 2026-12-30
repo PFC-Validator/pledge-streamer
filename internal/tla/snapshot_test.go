@@ -64,13 +64,24 @@ func TestLinkedNextDayCapture(t *testing.T) {
 	replace := func(r json.RawMessage, from, to string) json.RawMessage {
 		return json.RawMessage(strings.ReplaceAll(string(r), from, to))
 	}
+	const version = `"version":"tla-then-now-1.1.0",`
+	multi := b
+	multi.ThenNow = replace(replace(b.ThenNow, "2026-12-13", "2026-12-05"), `"schemaVersion"`, version+`"schemaVersion"`)
+	multi.Earning = replace(b.Earning, `"schemaVersion"`, version+`"schemaVersion"`)
+	v, err = multi.Validate()
+	if err != nil || v.AsOf != "2026-12-05" || v.Estimates != nil || v.Current == nil || v.Earning == nil || len(v.Gaps) == 0 || !strings.Contains(v.Gaps[0], "2026-12-05") || !strings.Contains(v.Gaps[0], "2026-12-14") {
+		t.Fatal(v, err)
+	}
 	for name, bad := range map[string]Bundle{
-		"capture":    {replace(b.ThenNow, capture, build), b.Current, b.Earning},
-		"build":      {b.ThenNow, b.Current, replace(b.Earning, build, capture)},
-		"no earning": {b.ThenNow, b.Current, nil},
-		"date":       {b.ThenNow, b.Current, replace(b.Earning, "2026-12-14\"", "2026-12-13\"")},
-		"units":      {b.ThenNow, replace(b.Current, `"50"`, `"101"`), b.Earning},
-		"two days":   {replace(b.ThenNow, "2026-12-13", "2026-12-12"), b.Current, b.Earning},
+		"different versions": {multi.ThenNow, b.Current, replace(multi.Earning, "1.1.0", "1.0.0")},
+		"older capture":      {replace(multi.ThenNow, "2026-12-05", "2026-12-15"), b.Current, multi.Earning},
+		"unlinked multi-day": {multi.ThenNow, replace(b.Current, capture, build), multi.Earning},
+		"capture":            {replace(b.ThenNow, capture, build), b.Current, b.Earning},
+		"build":              {b.ThenNow, b.Current, replace(b.Earning, build, capture)},
+		"no earning":         {b.ThenNow, b.Current, nil},
+		"date":               {b.ThenNow, b.Current, replace(b.Earning, "2026-12-14\"", "2026-12-13\"")},
+		"units":              {b.ThenNow, replace(b.Current, `"50"`, `"101"`), b.Earning},
+		"two days":           {replace(b.ThenNow, "2026-12-13", "2026-12-12"), b.Current, b.Earning},
 	} {
 		if _, err := bad.Validate(); err == nil {
 			t.Error(name)
