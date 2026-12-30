@@ -138,6 +138,8 @@ Licensed under [Apache-2.0](LICENSE).
 
 Use `reader.NewLiveFeed` for a host that already validates blocks and maintains its own block store. Pass a trusted Go detector or configure a Wasm manifest. A manifest takes precedence. Dispatch committed events with `comet38.Observe` or decoded pairs with `reader.PublishBlock`. Send successful CheckTx admissions to `Feed.PublishArrival` on a separate consumer. Stop the producer before closing the feed.
 
+[The shared state engine](docs/state-engine.md) handles committed application views, optional SDK store writes, and archive replay. Consensus and SDK adapters supply local access to the host.
+
 For historical access use `reader.RegisterSource` with a snapshot callback backed by `comet38.ReadPair`. `archive.Attach` opens an existing lane without changing the schema or registering a new incarnation. Check its immutable anchor against the expected checkpoint before writing. Compile the archive commands from their full module paths in the downstream Go module so the same pinned version supplies the libraries and executables.
 
 A private build of the worker can restrict internal HTTP traffic with a linker setting such as `-ldflags="-X main.readerServices=demo=http://source.example:8798"`. Use a comma-separated list of exact lane and origin pairs. Restrict network access to the two processes. Unmodified builds accept HTTPS and numeric loopback.
