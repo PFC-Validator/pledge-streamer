@@ -19,6 +19,30 @@ func (c *Client) Watch(ctx context.Context, emit func(int64)) error {
 	if emit == nil {
 		return errors.New("WebSocket height callback is required")
 	}
+	return c.watch(ctx, websocketReadTimeout, func(value json.RawMessage, _ time.Time) (bool, error) {
+		var event struct {
+			Block struct {
+				Header struct {
+					ChainID string `json:"chain_id"`
+					Height  integer
+				}
+			}
+		}
+		if err := json.Unmarshal(value, &event); err != nil {
+			return false, err
+		}
+		header := event.Block.Header
+		if header.ChainID != c.chainID || header.Height <= 0 {
+			return false, fmt.Errorf("%w: NewBlock event has chain ID %q and height %d", errWrongLane, header.ChainID, header.Height)
+		}
+		emit(int64(header.Height))
+		return true, nil
+	})
+}
+
+type eventConsumer func(json.RawMessage, time.Time) (bool, error)
+
+func (c *Client) watch(ctx context.Context, timeout time.Duration, consume eventConsumer) error {
 	attempted := make(map[*node]bool, len(c.nodes))
 	var failures []error
 	for {
@@ -41,7 +65,7 @@ func (c *Client) Watch(ctx context.Context, emit func(int64)) error {
 			failures = append(failures, fmt.Errorf("RPC %s: %w", n.label, err))
 			continue
 		}
-		return c.readWebsocket(ctx, conn, emit)
+		return c.readWebsocket(ctx, conn, timeout, consume)
 	}
 }
 
@@ -66,7 +90,7 @@ func (c *Client) connectWebsocket(ctx context.Context, n *node) (*websocket.Conn
 	return conn, nil
 }
 
-func (c *Client) readWebsocket(ctx context.Context, conn *websocket.Conn, emit func(int64)) error {
+func (c *Client) readWebsocket(ctx context.Context, conn *websocket.Conn, timeout time.Duration, consume eventConsumer) error {
 	defer conn.Close()
 	stop := context.AfterFunc(ctx, func() { _ = conn.Close() })
 	defer stop()
@@ -78,8 +102,12 @@ func (c *Client) readWebsocket(ctx context.Context, conn *websocket.Conn, emit f
 	}); err != nil {
 		return fmt.Errorf("subscribe to NewBlock: %w", err)
 	}
+	deadline := time.Now().Add(timeout)
 	for {
-		_ = conn.SetReadDeadline(time.Now().Add(websocketReadTimeout))
+		if time.Now().After(deadline) {
+			return errors.New("no stream progress")
+		}
+		_ = conn.SetReadDeadline(deadline)
 		var event envelope
 		if err := conn.ReadJSON(&event); err != nil {
 			if ctx.Err() != nil {
@@ -91,29 +119,26 @@ func (c *Client) readWebsocket(ctx context.Context, conn *websocket.Conn, emit f
 			event.Error.loadData()
 			return fmt.Errorf("subscribe to NewBlock: %w", event.Error)
 		}
+		at := time.Now().UTC()
 		var payload struct {
-			Query string `json:"query"`
-			Data  struct {
-				Value struct {
-					Block struct {
-						Header struct {
-							ChainID string  `json:"chain_id"`
-							Height  integer `json:"height"`
-						} `json:"header"`
-					} `json:"block"`
-				} `json:"value"`
-			} `json:"data"`
+			Query string
+			Data  struct{ Value json.RawMessage }
 		}
 		if err := json.Unmarshal(event.Result, &payload); err != nil {
 			return fmt.Errorf("decode NewBlock event: %w", err)
 		}
-		if payload.Query != newBlockQuery { // The subscription acknowledgment is empty.
+		if payload.Query == "" {
 			continue
 		}
-		header := payload.Data.Value.Block.Header
-		if header.ChainID != c.chainID || header.Height <= 0 {
-			return fmt.Errorf("%w: NewBlock event has chain ID %q and height %d", errWrongLane, header.ChainID, header.Height)
+		if payload.Query != newBlockQuery {
+			return errors.New("unexpected block subscription")
 		}
-		emit(int64(header.Height))
+		progress, err := consume(payload.Data.Value, at)
+		if err != nil {
+			return err
+		}
+		if progress {
+			deadline = time.Now().Add(timeout)
+		}
 	}
 }
