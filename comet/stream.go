@@ -19,17 +19,22 @@ type Cursor struct {
 }
 
 // CheckNext rejects reordered blocks, gaps and implausible timestamps.
-func (last Cursor) CheckNext(b Block, received time.Time) error {
+func (last Cursor) CheckNext(b Block, received time.Time, source string) error {
 	if b.Height < 1 || b.Time.IsZero() || b.Time.After(received.Add(5*time.Second)) {
 		return fmt.Errorf("invalid block time or height at %d", b.Height)
 	}
 	if last.Height > 0 && (b.Height != last.Height+1 || b.ParentHash != last.Hash || b.Time.Before(last.Time)) {
 		return fmt.Errorf("discontinuity at %d", b.Height)
 	}
-	return nil
-}
+	// Stream events are validated during decoding. A retained pair is
+	// fetched independently, so its application root needs a separate check.
+	if source == "stream" {
+		return nil
+	}
+	if source != "fill" {
+		return errors.New("unknown block source")
+	}
 
-func checkFillRoot(b Block) error {
 	var result struct {
 		AppHash string `json:"app_hash"`
 	}
@@ -66,7 +71,7 @@ func (last *Cursor) accept(ctx context.Context, b Block, at time.Time, fetch fun
 		return false, errors.New("stale, conflicting or future stream block")
 	}
 	deliver := func(block Block, received time.Time, source string) error {
-		if err := last.CheckNext(block, received); err != nil {
+		if err := last.CheckNext(block, received, source); err != nil {
 			return err
 		}
 		if err := emit(ctx, block, received, source); err != nil {
@@ -78,9 +83,6 @@ func (last *Cursor) accept(ctx context.Context, b Block, at time.Time, fetch fun
 	for last.Height > 0 && last.Height+1 < b.Height {
 		next, err := fetch(ctx, last.Height+1)
 		if err != nil {
-			return false, err
-		}
-		if err := checkFillRoot(next); err != nil {
 			return false, err
 		}
 		if err := deliver(next, time.Now().UTC(), "fill"); err != nil {
